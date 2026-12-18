@@ -24,10 +24,11 @@ const (
 	NodeVariable         = "NODE"
 	EnvironmentVariable  = "ENVIRONMENT"
 	DesiredStateVariable = "DESIREDSTATE"
+	AccountIDVariable    = "AWS_ACCOUNT_ID"
 )
 
 // yago sets these on every step itself, so a node can't set them as inputs or values
-var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable}
+var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable, AccountIDVariable}
 
 // a number keeps every digit, so an account id doesn't turn into 1.23456789012e+11
 func InputString(value any) string {
