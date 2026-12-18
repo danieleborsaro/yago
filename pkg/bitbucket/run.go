@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	runSucceeded = "SUCCESSFUL"
+	runSucceeded    = "SUCCESSFUL"
+	runNotWaitedFor = "started, not waited for"
 	// only Bitbucket refusing a state read counts towards this, a bad moment of its own is waited out
 	maxStateFailures = 5
 )
@@ -54,7 +55,8 @@ A node with a terraform component runs in that component's repository, at the co
 points at. Any other node runs in the repository yago runs from, given with --repo and --commit, which
 default to what Bitbucket sets in a pipeline. Every run gets --commit as the variable DESIREDSTATES_COMMIT,
 for the runner to check the desired states out at. A node starts once every node it depends on has
-succeeded, one whose dependency failed doesn't start at all.
+succeeded, one whose dependency failed doesn't start at all. A node with wait_for_returned_status false
+isn't waited for, it counts as succeeded once its run has started.
 
 Every run is shown first, then started only once yes is typed, or straight away with --auto-approve.
 The pipelines that are posted are written to the save directory too.
@@ -176,7 +178,7 @@ type nodeRun struct {
 }
 
 func (r *nodeRun) succeeded() bool {
-	return r.outcome == runSucceeded
+	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor
 }
 
 func (r *nodeRun) isWaitedOn() bool {
@@ -215,8 +217,8 @@ func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map
 	}
 }
 
-// settling a node, by its run failing to start or not starting at all, can settle what depends on it, so it goes round
-// until a pass settles nothing
+// settling a node, by its run failing to start, not being waited for or not starting at all, can start or settle
+// what depends on it, so it goes round until a pass settles nothing
 func (s *scheduler) startReady() {
 	for {
 		isSettled := false
@@ -268,6 +270,11 @@ func (r *nodeRun) start(client *bitbucketClient, variables map[string]string) {
 		return
 	}
 	r.run, r.link = run, runLink(r.target, run.BuildNumber)
+	if !r.node.WaitsForReturnedStatus() {
+		r.outcome = runNotWaitedFor
+		logging.Info("Node '%s' started, not waiting for its status, %s", r.name, r.link)
+		return
+	}
 	logging.Info("Node '%s' started, %s", r.name, r.link)
 }
 

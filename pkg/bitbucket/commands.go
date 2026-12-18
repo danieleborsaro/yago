@@ -125,7 +125,11 @@ func describeNode(node *preparedNode, runsIn string, environments []string) stri
 	if node.desiredState != nil {
 		where += " for " + strings.Join(environments, ", ")
 	}
-	return strings.Join([]string{header, where, "      entry from " + node.source, "      pipeline written to " + node.path}, "\n")
+	written := "      pipeline written to " + node.path
+	if !node.node.WaitsForReturnedStatus() {
+		written += ", not waited for"
+	}
+	return strings.Join([]string{header, where, "      entry from " + node.source, written}, "\n")
 }
 
 // assemble doesn't ask Bitbucket for the commit, so this is as far as it can tell

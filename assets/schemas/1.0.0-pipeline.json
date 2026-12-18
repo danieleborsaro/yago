@@ -161,6 +161,11 @@
           "type": "integer",
           "minimum": 1,
           "description": "How many environments run each step side by side, one at a time by default"
+        },
+        "wait_for_returned_status": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wait for the node's run to return its status. With false the run is started and not waited for, so the node counts as succeeded once it has started and what depends on it starts straight away"
         }
       }
     }

@@ -190,6 +190,21 @@ func runFixture(t *testing.T) (string, string, string) {
 	return repo, filepath.Join(repo, "example/app/pipeline.yaml"), writeExampleDesiredStates(t)
 }
 
+// each node's block in run's plan, by the node's name
+func planBlocks(plan string) map[string]string {
+	blocks := map[string]string{}
+	var name string
+	for line := range strings.SplitSeq(plan, "\n") {
+		if rest, ok := strings.CutPrefix(line, "  - "); ok {
+			name, _, _ = strings.Cut(rest, ",")
+		}
+		if name != "" && strings.HasPrefix(line, "  ") {
+			blocks[name] += line + "\n"
+		}
+	}
+	return blocks
+}
+
 func runCommand(t *testing.T, input string, args ...string) (*bytes.Buffer, *bytes.Buffer, error) {
 	t.Helper()
 	logs := captureLogs(t)
@@ -340,6 +355,61 @@ func TestRun_StopsWhatDependsOnAFailure_BehavioralBDD(t *testing.T) {
 	// Then: cobra prints neither the usage, as nothing was wrong with the flags, nor the error, which yago's main prints
 	if strings.Contains(prompt.String(), "Usage:") || strings.Contains(prompt.String(), "Error:") {
 		t.Fatalf("expected cobra to print neither the usage nor the error after a node failed, got\n%s", prompt.String())
+	}
+}
+
+func TestRun_DoesNotWaitForANodeThatSaysNotTo_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A node with wait_for_returned_status false is started and not waited for, it counts as succeeded once its run has started",
+		CurrentImpl:     "startAndWait records such a node as started, not waited for, once its run is posted and never polls it, and its dependants and the exit code treat that as success",
+		ExpectedOutcome: "The cluster's run is never polled, the service starts before any run has finished, the smoke test once the service has, and run succeeds saying the cluster isn't waited for in the plan and the summary",
+		Rationale:       "A run waiting on a person, such as an approval, would otherwise keep yago's own step running and billing until someone runs it",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a fake Bitbucket, and the pipeline with the cluster not waited for and the service saying it is
+	fake := newFakeBitbucket(t)
+	repo, pipelineFile, desiredStates := runFixture(t)
+	notWaited := strings.Replace(runPipelineYAML,
+		"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n",
+		"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n      wait_for_returned_status: false\n", 1)
+	writeFiles(t, repo, map[string]string{
+		"example/app/pipeline.yaml": strings.Replace(notWaited,
+			"desiredstate: example/app/service/deploy/desiredstate.yaml\n",
+			"desiredstate: example/app/service/deploy/desiredstate.yaml\n      wait_for_returned_status: true\n", 1),
+	})
+
+	// When: it's run with auto approve
+	prompt, logs, err := runCommand(t, "", "-f", pipelineFile, "-p", repo, "-D", desiredStates, "-e", "dev", "-s", t.TempDir(),
+		"--repo", "example/desiredstates", "--commit", "3333333333333333333333333333333333333333", "-A")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Then: the plan showed only the cluster as not waited for, before anything started
+	for name, block := range planBlocks(prompt.String()) {
+		if strings.Contains(block, ", not waited for") != (name == "cluster") {
+			t.Fatalf("expected only the cluster's run to be shown as not waited for, got\n%s", prompt.String())
+		}
+	}
+
+	// Then: the cluster's run was never polled, the service started before any run had finished, and the smoke test,
+	// which doesn't set it so is waited for, started once the service had finished
+	if fake.polls["{run-1}"] != 0 {
+		t.Fatalf("expected the cluster's run never to be polled, got %d polls", fake.polls["{run-1}"])
+	}
+	var order []string
+	for _, run := range fake.started {
+		order = append(order, fmt.Sprintf("%s after %d", run.repo, run.finishedBefore))
+	}
+	want := []string{"example/terraform-cluster after 0", "example/terraform-service after 0", "example/desiredstates after 1"}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("expected %v, got %v", want, order)
+	}
+
+	// Then: the summary says the cluster was started and not waited for
+	if !strings.Contains(logs.String(), "cluster: started, not waited for") {
+		t.Fatalf("expected the summary to show the cluster as started, not waited for, got\n%s", logs.String())
 	}
 }
 
