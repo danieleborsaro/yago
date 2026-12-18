@@ -44,6 +44,16 @@
           "type": "string",
           "minLength": 1,
           "description": "Path of a template, a list of Bitbucket steps, relative to the pipelines repository"
+        },
+        "if": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Run the template only in the environments whose configuration makes this true, comparisons like path == \"value\" or path != \"value\" joined by && and || and grouped with brackets, && binding tighter than || outside them"
+        },
+        "approval": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Wait for someone before the template's first step in the environments whose configuration makes this true, the same kind of condition as if"
         }
       }
     },

@@ -35,6 +35,8 @@ pipeline:
       depends_on: [cluster]
       steps:
         - template: templates/terraform.yaml
+        - template: templates/liveness.yaml
+          if: project_properties_env.infra_environment == "production"
     smoke_test:
       depends_on: [service, waf]
       inputs:
@@ -139,8 +141,8 @@ func TestPipelineDocument_ChecksItsSchemaAndGraph_BehavioralBDD(t *testing.T) {
 		{name: "two nodes waiting on each other",
 			content: header + "    one:\n      depends_on: [two]\n" + call + "    two:\n      depends_on: [one]\n" + call,
 			wantErr: "dependency loop, these nodes could never start, one, two"},
-		{name: "a node without a desired state has no configuration for its values",
-			content: header + "    app:\n      values:\n        TIER: tier\n" + call,
+		{name: "a node without a desired state has no configuration for a condition",
+			content: header + "    app:\n" + call + "          approval: tier == \"production\"\n",
 			wantErr: "has no desiredstate"},
 		{name: "a desired state outside the desired states repository",
 			content: header + "    app:\n      desiredstate: ../elsewhere/deploy/desiredstate.yaml\n" + call,
@@ -148,6 +150,15 @@ func TestPipelineDocument_ChecksItsSchemaAndGraph_BehavioralBDD(t *testing.T) {
 		{name: "an input yago sets itself",
 			content: header + "    app:\n" + withDesiredState + "      inputs:\n        ENVIRONMENT: prod\n" + call,
 			wantErr: "sets the input ENVIRONMENT"},
+		{name: "a condition that isn't one",
+			content: header + "    app:\n" + withDesiredState + call + "          if: production\n",
+			wantErr: "isn't a condition"},
+		{name: "a condition left hanging",
+			content: header + "    app:\n" + withDesiredState + call + "          if: tier == \"production\" &&\n",
+			wantErr: "isn't a condition"},
+		{name: "a condition reading a value's name",
+			content: header + "    app:\n" + withDesiredState + "      values:\n        TIER: tier\n" + call + "          if: TIER == \"production\"\n",
+			wantErr: "reads TIER in a condition"},
 		{name: "a key the schema doesn't know",
 			content: header + "    app:\n      golden_path: terraform\n" + call,
 			wantErr: "doesn't match the pipeline schema"},

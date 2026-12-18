@@ -213,6 +213,9 @@ pipeline:
       steps:
         - template: templates/terraform-plan.yaml
         - template: templates/terraform-apply.yaml
+          approval: project_properties_env.infra_environment == "production"
+        - template: templates/liveness.yaml
+          if: project_properties_env.infra_environment == "production"
     smoke_test:
       depends_on: [service]
       inputs:
@@ -220,6 +223,10 @@ pipeline:
       steps:
         - template: templates/smoke-test.yaml   # no desired state, so it runs once
 ```
+
+`if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
+like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
+than `||` outside them.
 
 | Command | What it does |
 |---|---|

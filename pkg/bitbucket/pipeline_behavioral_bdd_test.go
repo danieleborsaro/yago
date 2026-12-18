@@ -37,6 +37,8 @@ pipeline:
       depends_on: [cluster]
       steps:
         - template: templates/terraform.yaml
+        - template: templates/liveness.yaml
+          if: project_properties_env.infra_environment == "production"
     smoke_test:
       depends_on: [service, waf]
       inputs:

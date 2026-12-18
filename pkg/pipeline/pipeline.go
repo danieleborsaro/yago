@@ -68,6 +68,8 @@ type Node struct {
 
 type Step struct {
 	Template string `json:"template"`
+	If       string `json:"if"`
+	Approval string `json:"approval"`
 }
 
 func LoadDocument(path string) (*Document, error) {
@@ -142,8 +144,20 @@ func validateAgainstSchema(content map[string]any) error {
 func (d *Document) Validate() error {
 	for _, name := range slices.Sorted(maps.Keys(d.Pipeline.Nodes)) {
 		node := d.Pipeline.Nodes[name]
-		if node.DesiredState == "" && (len(node.Values) > 0 || node.Concurrency != "" || node.StepConcurrency > 0) {
-			return fmt.Errorf("node %s has no desiredstate, so it runs once and values, concurrency and step_concurrency don't apply to it", name)
+		for i, step := range node.Steps {
+			if _, _, err := step.Conditions(); err != nil {
+				return fmt.Errorf("node %s step %d: %w", name, i+1, err)
+			}
+		}
+		conditionPaths := node.ConditionPaths()
+		if node.DesiredState == "" && (len(node.Values) > 0 || len(conditionPaths) > 0 || node.Concurrency != "" || node.StepConcurrency > 0) {
+			return fmt.Errorf("node %s has no desiredstate, so it runs once and values, conditions, concurrency and step_concurrency don't apply to it", name)
+		}
+		// a condition's value sits next to the node's values, so the two can't share a name
+		for _, path := range conditionPaths {
+			if _, ok := node.Values[path]; ok || slices.Contains(reservedInputs, path) {
+				return fmt.Errorf("node %s reads %s in a condition, a name a value or yago already uses", name, path)
+			}
 		}
 		if node.DesiredState != "" && !filepath.IsLocal(node.DesiredState) {
 			return fmt.Errorf("node %s's desiredstate %s has to be a path inside the desired states repository, its runs read it from there", name, node.DesiredState)
