@@ -14,11 +14,6 @@ import (
 	"github.com/danieleborsaro/yago/pkg/wrapper"
 )
 
-const (
-	defaultTerraformSourceCodeRepo = "desiredstate.content.components.sourcecode.terraform"
-	defaultTerraformYagoRepo       = "desiredstate.components.yago.git"
-)
-
 // Parser extends BaseParser for terraform-specific parsing operations.
 type Parser struct {
 	*wrapper.BaseParser
@@ -268,7 +263,7 @@ func (p *Parser) loadTerraformSourceCode(terraformSourceCodeDir string) error {
 	if schemaLocator, err := wrapper.DiscoverPropertyPath(metaData, dsDoc.GetSchemaVersion(), true, "terraformSourceCodeRepo"); err == nil && schemaLocator != "" {
 		candidates = append(candidates, schemaLocator)
 	}
-	candidates = append(candidates, defaultTerraformSourceCodeRepo, defaultTerraformYagoRepo)
+	candidates = append(candidates, wrapper.TerraformSourceCodeRepoFallback, wrapper.TerraformYagoRepoFallback)
 
 	var lastErr error
 	for _, locator := range candidates {

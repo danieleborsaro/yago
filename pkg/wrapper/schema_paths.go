@@ -8,6 +8,12 @@ import (
 	"github.com/danieleborsaro/yago/internal/utils/logging"
 )
 
+// where yago looks for a desired state's root after the place its schema gives
+const (
+	TerraformSourceCodeRepoFallback = "desiredstate.content.components.sourcecode.terraform"
+	TerraformYagoRepoFallback       = "desiredstate.components.yago.git"
+)
+
 // NamespaceFromMeta returns normalized namespace from document metadata.
 // Defaults to yago when namespace is absent.
 func NamespaceFromMeta(meta map[string]interface{}) string {

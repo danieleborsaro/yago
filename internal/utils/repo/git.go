@@ -483,14 +483,22 @@ func (r *Repository) CheckoutRef(ref string) error {
 }
 
 func (r *Repository) checkoutOptions(ref string) (*git.CheckoutOptions, error) {
-	local := plumbing.NewBranchReferenceName(ref)
-	if _, err := r.repo.Reference(local, true); err == nil {
-		return &git.CheckoutOptions{Branch: local}, nil
-	}
+	// a full ref name is that ref and no other, so it has to exist as written, as ResolveRevision would fall back to
+	// a branch named refs/tags/v1 when the tag is gone, and when it does exist ResolveRevision finds it first
+	if strings.HasPrefix(ref, "refs/") {
+		if _, err := r.repo.Reference(plumbing.ReferenceName(ref), true); err != nil {
+			return nil, errors.Wrapf(errors.ErrFail, err, "ref %s is not a branch, tag or commit", ref)
+		}
+	} else {
+		local := plumbing.NewBranchReferenceName(ref)
+		if _, err := r.repo.Reference(local, true); err == nil {
+			return &git.CheckoutOptions{Branch: local}, nil
+		}
 
-	remote := plumbing.NewRemoteReferenceName("origin", ref)
-	if remoteRef, err := r.repo.Reference(remote, true); err == nil {
-		return &git.CheckoutOptions{Branch: local, Hash: remoteRef.Hash(), Create: true}, nil
+		remote := plumbing.NewRemoteReferenceName("origin", ref)
+		if remoteRef, err := r.repo.Reference(remote, true); err == nil {
+			return &git.CheckoutOptions{Branch: local, Hash: remoteRef.Hash(), Create: true}, nil
+		}
 	}
 
 	hash, err := r.repo.ResolveRevision(plumbing.Revision(ref))
