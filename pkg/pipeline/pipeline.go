@@ -21,14 +21,15 @@ import (
 const (
 	ConcurrencyPerDesiredState = "per_desiredstate"
 
-	NodeVariable         = "NODE"
-	EnvironmentVariable  = "ENVIRONMENT"
-	DesiredStateVariable = "DESIREDSTATE"
-	AccountIDVariable    = "AWS_ACCOUNT_ID"
+	NodeVariable                = "NODE"
+	EnvironmentVariable         = "ENVIRONMENT"
+	DesiredStateVariable        = "DESIREDSTATE"
+	DesiredStatesCommitVariable = "DESIREDSTATES_COMMIT"
+	AccountIDVariable           = "AWS_ACCOUNT_ID"
 )
 
 // yago sets these on every step itself, so a node can't set them as inputs or values
-var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable, AccountIDVariable}
+var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable, DesiredStatesCommitVariable, AccountIDVariable}
 
 // a number keeps every digit, so an account id doesn't turn into 1.23456789012e+11
 func InputString(value any) string {
@@ -65,13 +66,15 @@ type Include struct {
 }
 
 type Node struct {
-	Steps           []Step            `json:"steps"`
-	DesiredState    string            `json:"desiredstate"`
-	DependsOn       []string          `json:"depends_on"`
-	Inputs          map[string]any    `json:"inputs"`
-	Values          map[string]string `json:"values"`
-	Concurrency     string            `json:"concurrency"`
-	StepConcurrency int               `json:"step_concurrency"`
+	Steps                 []Step            `json:"steps"`
+	DesiredState          string            `json:"desiredstate"`
+	DependsOn             []string          `json:"depends_on"`
+	Inputs                map[string]any    `json:"inputs"`
+	Values                map[string]string `json:"values"`
+	Concurrency           string            `json:"concurrency"`
+	StepConcurrency       int               `json:"step_concurrency"`
+	WaitForReturnedStatus *bool             `json:"wait_for_returned_status"`
+	SoftFail              bool              `json:"soft_fail"`
 	// the include that brought the node in and the file it read the node from, empty for a pipeline's own nodes
 	IncludedBy   string `json:"-"`
 	IncludedFrom string `json:"-"`
@@ -81,6 +84,10 @@ type Step struct {
 	Template string `json:"template"`
 	If       string `json:"if"`
 	Approval string `json:"approval"`
+}
+
+func (n *Node) WaitsForReturnedStatus() bool {
+	return n.WaitForReturnedStatus == nil || *n.WaitForReturnedStatus
 }
 
 // an include's path starts at root, the pipelines repository, the same as a template's does

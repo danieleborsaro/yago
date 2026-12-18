@@ -192,7 +192,8 @@ are no TerraformModule or TerraformWorkspace tags.
 
 `yago bb pipeline` (`yago bitbucket pipeline`, or `pl` for short) works with pipeline documents. A pipeline lists the
 nodes of a stack whose parts live in different repositories, the templates of Bitbucket steps each node runs and the
-nodes it waits for. `assemble` writes the Bitbucket pipeline each node would run in its own repository:
+nodes it waits for. `run` starts each node as its own Bitbucket Pipelines run in the node's repository, once everything
+it depends on has succeeded:
 
 ```yaml
 schema: 1.0.0
@@ -278,10 +279,23 @@ the nodes the include binds come in. One left out passes what it depends on to w
 one, and a file that's only meant to be included is checked through the pipelines that include it, as on its own its
 nodes have no desired states.
 
+`wait_for_returned_status: false` starts a node's run without waiting for it. The node counts as succeeded once its run
+has started, so what depends on it starts straight away, and `run` never sees how it went. That suits a run that waits
+on a person, such as one with an `approval`, which would otherwise keep `run`'s own step going, and billing, until
+someone runs it.
+
+Once a node fails, nothing else starts, whether it depends on that node or not. The runs already going are left to
+finish, as stopping one partway could leave an apply half done and its state locked, and `run` waits for them before it
+fails. `soft_fail: true` lets a node fail without that, what depends on it starts anyway and `run`'s result leaves it
+out, so it suits a check whose failure shouldn't hold a deploy up. If `run` itself is stopped, by Ctrl-C or its step's
+`max-time`, the runs it started carry on, a paused one can still be approved, nothing after them starts and its summary
+is lost.
+
 | Command | What it does |
 |---|---|
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 | `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
+| `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node with a terraform component runs in that component's repository at the commit its tag or branch points at, and any other node in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
 
 A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command
 `yago cci` reads its pipelines from, runs as that pipeline file says at the pin's tag or branch. Its whole entry comes
@@ -304,7 +318,8 @@ The node needs the same name and desired state there as in the pipeline given wi
 pipelines repository's working directory instead, with their entries from `-f`, which is how to try changes that
 aren't tagged yet. A node without a pin keeps its entry from `-f` and reads its templates from the current directory.
 `-D` is the desired states repository's working directory, which the nodes' desired states are relative to. `-n` picks
-nodes, every node when left out.
+nodes, every node when left out. In a Bitbucket pipeline, `--repo` and `--commit` default to the repository and commit
+it runs on.
 
 ### Examples
 

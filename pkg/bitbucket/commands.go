@@ -27,11 +27,12 @@ func newPipelineCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "pipeline",
 		Aliases: []string{"pl"},
-		Short:   "Check pipelines and write the Bitbucket runs their nodes start",
+		Short:   "Check pipelines, write the Bitbucket runs their nodes start and start them",
 	}
 
 	cmd.AddCommand(newValidateCommand())
 	cmd.AddCommand(newAssembleCommand())
+	cmd.AddCommand(newRunCommand())
 
 	return cmd
 }
@@ -124,7 +125,14 @@ func describeNode(node *preparedNode, runsIn string, environments []string) stri
 	if node.desiredState != nil {
 		where += " for " + strings.Join(environments, ", ")
 	}
-	return strings.Join([]string{header, where, "      entry from " + node.source, "      pipeline written to " + node.path}, "\n")
+	written := "      pipeline written to " + node.path
+	if !node.node.WaitsForReturnedStatus() {
+		written += ", not waited for"
+	}
+	if node.node.SoftFail {
+		written += ", soft fail"
+	}
+	return strings.Join([]string{header, where, "      entry from " + node.source, written}, "\n")
 }
 
 // assemble doesn't ask Bitbucket for the commit, so this is as far as it can tell
