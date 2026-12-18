@@ -28,7 +28,13 @@ func (c *GitComponent) Ref() (ref string, isTag bool) {
 	return cmp.Or(c.Tag, c.Branch), c.Tag != ""
 }
 
+func (c *GitComponent) String() string {
+	ref, _ := c.Ref()
+	return c.Path + " at " + ref
+}
+
 type DesiredStateInfo struct {
+	File string
 	// the root the node's run goes to, nil when the desired state has none
 	Terraform *GitComponent
 	// the pipeline file the node's entry and template come from, nil when the desired state pins none
@@ -45,8 +51,20 @@ func (d *DesiredStateInfo) HasEnvironment(environment string) bool {
 	return err == nil
 }
 
+// Configuration is the one the environment pins, nil when it names no repository
+func (d *DesiredStateInfo) Configuration(environment string) *GitComponent {
+	locators, err := wrapper.UsableConfigRepoLocators(configurationWrapper, environment, d.content, d.meta, d.schemaVersion)
+	if err != nil {
+		return nil
+	}
+	return gitComponent(d.content, locators)
+}
+
 func ReadDesiredState(path string) (*DesiredStateInfo, error) {
-	doc := core.NewGitOpsDocument()
+	return loadDesiredState(core.NewGitOpsDocument(), path)
+}
+
+func loadDesiredState(doc *core.GitOpsDocument, path string) (*DesiredStateInfo, error) {
 	if err := doc.LoadGitOpsFile(path, true, nil); err != nil {
 		return nil, fmt.Errorf("failed to load desired state %s: %w", path, err)
 	}
@@ -59,7 +77,7 @@ func ReadDesiredState(path string) (*DesiredStateInfo, error) {
 		meta = doc.GetMeta().Data
 	}
 
-	info := &DesiredStateInfo{content: content, meta: meta, schemaVersion: doc.GetSchemaVersion()}
+	info := &DesiredStateInfo{File: path, content: content, meta: meta, schemaVersion: doc.GetSchemaVersion()}
 	info.Terraform = gitComponent(content, append(schemaLocator(meta, doc.GetSchemaVersion(), "terraformSourceCodeRepo"),
 		wrapper.TerraformSourceCodeRepoFallback, wrapper.TerraformYagoRepoFallback))
 	// yago cci reads its pipelines from the same component, hence the concourse key
@@ -94,41 +112,34 @@ func gitComponent(content map[string]any, locators []string) *GitComponent {
 }
 
 // the environment's account comes back with the values whether the node asks for it or not
-func ResolveValues(desiredState, configuration string, environments []string, paths map[string]string) (map[string]map[string]string, error) {
-	if configuration != "" && len(environments) != 1 {
-		return nil, fmt.Errorf("a configuration file is one environment's configuration, so give exactly one environment with it")
+func ResolveValues(desiredState, configuration, environment string, paths map[string]string) (map[string]string, error) {
+	response, err := wrapper.NewBaseService(".", false).Assemble(wrapper.AssembleRequest{
+		DesiredStateFile: desiredState,
+		ConfigFile:       configuration,
+		Environment:      environment,
+		Wrapper:          configurationWrapper,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to assemble %s's configuration for %s: %w", desiredState, environment, err)
 	}
+	content, _ := wrapper.NormalizeMapForJSON(response.AssembledConfigurationContent).(map[string]any)
 
 	handler := parser.NewYAMLHandler("")
-	values := map[string]map[string]string{}
-	for _, environment := range environments {
-		response, err := wrapper.NewBaseService(".", false).Assemble(wrapper.AssembleRequest{
-			DesiredStateFile: desiredState,
-			ConfigFile:       configuration,
-			Environment:      environment,
-			Wrapper:          configurationWrapper,
-		})
+	values := map[string]string{}
+	// a configuration that names no account is fine, not every desired state is in AWS
+	if account, err := handler.GetValue(content, accountIDPath); err == nil && account != nil {
+		values[AccountIDVariable] = InputString(account)
+	}
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		value, err := handler.GetValue(content, paths[name])
 		if err != nil {
-			return nil, fmt.Errorf("failed to assemble %s's configuration for %s: %w", desiredState, environment, err)
+			return nil, fmt.Errorf("%s for %s: %w", name, environment, err)
 		}
-		content, _ := wrapper.NormalizeMapForJSON(response.AssembledConfigurationContent).(map[string]any)
-
-		values[environment] = map[string]string{}
-		// a configuration that names no account is fine, not every desired state is in AWS
-		if account, err := handler.GetValue(content, accountIDPath); err == nil && account != nil {
-			values[environment][AccountIDVariable] = InputString(account)
+		switch value.(type) {
+		case map[string]any, []any, nil:
+			return nil, fmt.Errorf("%s for %s: %s isn't a single value", name, environment, paths[name])
 		}
-		for _, name := range slices.Sorted(maps.Keys(paths)) {
-			value, err := handler.GetValue(content, paths[name])
-			if err != nil {
-				return nil, fmt.Errorf("%s for %s: %w", name, environment, err)
-			}
-			switch value.(type) {
-			case map[string]any, []any, nil:
-				return nil, fmt.Errorf("%s for %s: %s isn't a single value", name, environment, paths[name])
-			}
-			values[environment][name] = InputString(value)
-		}
+		values[name] = InputString(value)
 	}
 	return values, nil
 }

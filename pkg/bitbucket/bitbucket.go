@@ -7,16 +7,38 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/danieleborsaro/yago/internal/utils/logging"
 )
 
 // overridden by the tests, which point it at a fake Bitbucket
 var bitbucketAPIURL = "https://api.bitbucket.org/2.0"
+
+const (
+	maxLookupAttempts = 3
+	// a lookup Bitbucket wants left longer than this fails instead
+	maxRetryWait = 30 * time.Second
+)
+
+// the longest the first retry of a lookup waits, overridden by the tests that aren't about the wait
+var retryDelay = time.Second
+
+// the answers that can be different a moment later
+var passingStatuses = []int{
+	http.StatusRequestTimeout, http.StatusTooManyRequests,
+	http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout,
+}
+
+var errNoAnswer = errors.New("bitbucket didn't give a whole answer")
 
 // SSH to bitbucket.org, ssh.bitbucket.org which replaced it for SSH, or altssh.bitbucket.org with its port 443,
 // either scp style or as an ssh URL, or HTTPS to bitbucket.org
@@ -28,6 +50,15 @@ func bitbucketRepo(gitURL string) (string, string, error) {
 		return "", "", fmt.Errorf("%s isn't a Bitbucket Cloud repository URL", gitURL)
 	}
 	return match[1], match[2], nil
+}
+
+// the same for every form Bitbucket gives a repository's URL in, and the URL itself for a repository anywhere else
+func repositoryName(gitURL string) string {
+	workspace, repo, err := bitbucketRepo(gitURL)
+	if err != nil {
+		return gitURL
+	}
+	return workspace + "/" + repo
 }
 
 // the token goes as a bearer token, which suits an access token or an OAuth token, not an Atlassian API token,
@@ -66,7 +97,7 @@ func (c *bitbucketClient) commitOf(workspace, repo, refType, name string) (strin
 		} `json:"target"`
 	}
 	path := fmt.Sprintf("/repositories/%s/%s/refs/%s/%s", url.PathEscape(workspace), url.PathEscape(repo), refType, url.PathEscape(name))
-	if err := c.do(http.MethodGet, path, nil, "", nil, &ref); err != nil {
+	if err := c.getWithRetry(path, &ref); err != nil {
 		return "", err
 	}
 	if ref.Target.Hash == "" {
@@ -104,11 +135,39 @@ func (c *bitbucketClient) runState(workspace, repo, uuid string) (*bitbucketRun,
 	return &run, nil
 }
 
+// only ever a GET. A request that got no answer may have gone through all the same, which is fine for a lookup but
+// would be a second deploy for a start
+func (c *bitbucketClient) getWithRetry(path string, out any) error {
+	longest := retryDelay
+	for attempt := 1; ; attempt++ {
+		err := c.do(http.MethodGet, path, nil, "", nil, out)
+		if err == nil || !isPassing(err) {
+			return err
+		}
+		if attempt == maxLookupAttempts {
+			return fmt.Errorf("gave up after %d attempts, %w", attempt, err)
+		}
+		// up to half comes off at random, so lookups that failed together don't all come back together
+		wait := longest - rand.N(longest/2+1) //nolint:gosec // nobody gains anything by guessing it
+		longest *= 2
+		if answer, ok := errors.AsType[*statusError](err); ok {
+			wait = max(wait, answer.retryAfter)
+		}
+		if wait > maxRetryWait {
+			return fmt.Errorf("bitbucket asked to be left alone for %s, %w", wait, err)
+		}
+		logging.Warn("%v, trying again in %s", err, wait.Round(time.Millisecond))
+		time.Sleep(wait)
+	}
+}
+
 type statusError struct {
 	status int
 	method string
 	path   string
 	detail string
+	// how long it asked to be left for, zero when it didn't
+	retryAfter time.Duration
 }
 
 func (e *statusError) Error() string {
@@ -119,6 +178,25 @@ func (e *statusError) Error() string {
 func isRefused(err error) bool {
 	refusal, ok := errors.AsType[*statusError](err)
 	return ok && refusal.status < http.StatusInternalServerError && refusal.status != http.StatusTooManyRequests
+}
+
+func isPassing(err error) bool {
+	if answer, ok := errors.AsType[*statusError](err); ok {
+		return slices.Contains(passingStatuses, answer.status)
+	}
+	return errors.Is(err, errNoAnswer)
+}
+
+// Retry-After is a number of seconds or a date
+func parseRetryAfter(header string) time.Duration {
+	if seconds, err := strconv.Atoi(header); err == nil {
+		// more seconds than this would overflow a duration and come out as no wait at all
+		return time.Duration(min(seconds, math.MaxInt32)) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return time.Until(at)
+	}
+	return 0
 }
 
 func (c *bitbucketClient) do(method, path string, query url.Values, contentType string, body []byte, out any) error {
@@ -138,20 +216,21 @@ func (c *bitbucketClient) do(method, path string, query url.Values, contentType 
 
 	response, err := c.http.Do(request) //nolint:gosec // the same request, to Bitbucket's API
 	if err != nil {
-		return fmt.Errorf("%s %s failed: %w", method, path, err)
+		return fmt.Errorf("%s %s failed, %w: %w", method, path, errNoAnswer, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 
 	answer, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("%s %s failed reading the answer: %w", method, path, err)
-	}
+	// Status and retry headers still apply when an error response's body is truncated.
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		detail := strings.TrimSpace(string(answer))
 		if len(detail) > 500 {
 			detail = detail[:500] + "..."
 		}
-		return &statusError{status: response.StatusCode, method: method, path: path, detail: detail}
+		return &statusError{status: response.StatusCode, method: method, path: path, detail: detail, retryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s failed, %w: %w", method, path, errNoAnswer, err)
 	}
 	if err := json.Unmarshal(answer, out); err != nil {
 		return fmt.Errorf("bitbucket's answer to %s %s isn't the JSON expected: %w", method, path, err)

@@ -5,6 +5,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1186,6 +1187,49 @@ func TestYAMLHandler_FindValueByKey_BehavioralBDD(t *testing.T) {
 	t.Logf("   Behavioral equivalence: Go generator → Go slice")
 	t.Logf("   Path format: dot-separated with array[N] indices")
 	t.Logf("   Use cases validated: simple, nested, arrays, deep, K8s manifests")
+}
+
+func TestYAMLHandler_IncludedFiles_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "Say which files a document was made of, as well as what's in it",
+		CurrentImpl:     "processIncludeTags notes each file it brings in and IncludedFiles lists them",
+		ExpectedOutcome: "The included file and the one it includes in turn, in the order they were read, and nothing for a file that includes none",
+		Rationale:       "A fragment only makes sense as part of the document including it, so whoever walks the files has to tell the two apart",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a document that includes a file, which includes another
+	root := t.TempDir()
+	for name, content := range map[string]string{"main.yaml": "app: !include app.yaml\n", "app.yaml": "pin: !include pin.yaml\n", "pin.yaml": "tag: one\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{file: "main.yaml", want: []string{"app.yaml", "pin.yaml"}},
+		{file: "pin.yaml"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			// When: it's loaded
+			handler := NewYAMLHandler(root)
+			if _, err := handler.LoadFile(filepath.Join(root, tc.file), nil); err != nil {
+				t.Fatal(err)
+			}
+
+			// Then: the files it brought in are listed
+			var got []string
+			for _, file := range handler.IncludedFiles() {
+				got = append(got, filepath.Base(file))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, got)
+			}
+		})
+	}
 }
 
 // TestYAMLHandler_IncludeTagSupport_BehavioralBDD verifies:

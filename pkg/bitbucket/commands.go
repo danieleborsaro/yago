@@ -2,6 +2,7 @@ package bitbucket
 
 import (
 	"cmp"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -33,6 +34,7 @@ func newPipelineCommand() *cobra.Command {
 	cmd.AddCommand(newValidateCommand())
 	cmd.AddCommand(newAssembleCommand())
 	cmd.AddCommand(newRunCommand())
+	cmd.AddCommand(newTriggerCommand())
 
 	return cmd
 }
@@ -102,7 +104,7 @@ with its values read from that environment's configuration. A node without one r
 				return err
 			}
 			for _, node := range prepared {
-				for line := range strings.SplitSeq(describeNode(node, componentRepo(node), options.environments), "\n") {
+				for line := range strings.SplitSeq(describeNode(node, componentRepo(node)), "\n") {
 					logging.Info("%s", line)
 				}
 			}
@@ -116,14 +118,21 @@ with its values read from that environment's configuration. A node without one r
 }
 
 // a block per node, so what pins and includes made of it can be seen before anything runs
-func describeNode(node *preparedNode, runsIn string, environments []string) string {
+func describeNode(node *preparedNode, runsIn string) string {
 	header := "  - " + node.name
 	if len(node.node.DependsOn) > 0 {
 		header += ", after " + strings.Join(node.node.DependsOn, ", ")
 	}
 	where := "      runs in " + runsIn
-	if node.desiredState != nil {
-		where += " for " + strings.Join(environments, ", ")
+	if len(node.environments) > 0 {
+		where += " for " + strings.Join(node.environments, ", ")
+	}
+	if node.reason != "" {
+		where += "\n      because " + node.reason
+	}
+	source := node.source
+	if node.node.IncludedBy != "" {
+		source = fmt.Sprintf("include %s (%s) in %s", node.node.IncludedBy, node.node.IncludedFrom, source)
 	}
 	written := "      pipeline written to " + node.path
 	if !node.node.WaitsForReturnedStatus() {
@@ -132,7 +141,7 @@ func describeNode(node *preparedNode, runsIn string, environments []string) stri
 	if node.node.SoftFail {
 		written += ", soft fail"
 	}
-	return strings.Join([]string{header, where, "      entry from " + node.source, written}, "\n")
+	return strings.Join([]string{header, where, "      entry from " + source, written}, "\n")
 }
 
 // assemble doesn't ask Bitbucket for the commit, so this is as far as it can tell
@@ -140,13 +149,8 @@ func componentRepo(node *preparedNode) string {
 	if node.desiredState == nil || node.desiredState.Terraform == nil {
 		return "the repository yago runs from"
 	}
-	component := node.desiredState.Terraform
-	repository := component.URL
-	if workspace, repo, err := bitbucketRepo(component.URL); err == nil {
-		repository = workspace + "/" + repo
-	}
-	ref, _ := component.Ref()
-	return repository + " at " + ref
+	ref, _ := node.desiredState.Terraform.Ref()
+	return repositoryName(node.desiredState.Terraform.URL) + " at " + ref
 }
 
 func logStartOrder(doc *pipeline.Document) error {

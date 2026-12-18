@@ -96,13 +96,59 @@ func LoadDocument(path, root string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := doc.unfoldIncludes(root); err != nil {
-		return nil, fmt.Errorf("pipeline %s: %w", path, err)
+	return doc, doc.resolve(path, root)
+}
+
+// LoadPinned loads the pipeline file a desired state pins. One whose nodes name no desired state is a baseline any
+// project can pin, so its nodes all take the desired state that pins it
+func LoadPinned(path, root, desiredState string) (doc *Document, isBaseline bool, err error) {
+	if doc, err = readDocument(path); err != nil {
+		return nil, false, err
 	}
-	if err := doc.Validate(); err != nil {
-		return nil, fmt.Errorf("pipeline %s: %w", path, err)
+	isBaseline = len(doc.Pipeline.Includes) == 0
+	for _, node := range doc.Pipeline.Nodes {
+		isBaseline = isBaseline && node.DesiredState == ""
 	}
-	return doc, nil
+	if isBaseline {
+		for name, node := range doc.Pipeline.Nodes {
+			node.DesiredState = desiredState
+			doc.Pipeline.Nodes[name] = node
+		}
+	}
+	return doc, isBaseline, doc.resolve(path, root)
+}
+
+func (d *Document) resolve(path, root string) error {
+	if err := d.unfoldIncludes(root); err != nil {
+		return fmt.Errorf("pipeline %s: %w", path, err)
+	}
+	if err := d.Validate(); err != nil {
+		return fmt.Errorf("pipeline %s: %w", path, err)
+	}
+	return nil
+}
+
+// KeptDependencies are what a node depends on among the nodes kept. One that's left out passes what it depends on to
+// whatever depended on it
+func (d *Document) KeptDependencies(node string, isKept func(string) bool) []string {
+	var kept []string
+	seen := map[string]bool{}
+	var follow func(node string)
+	follow = func(node string) {
+		for _, dependency := range d.Pipeline.Nodes[node].DependsOn {
+			if seen[dependency] {
+				continue
+			}
+			seen[dependency] = true
+			if isKept(dependency) {
+				kept = append(kept, dependency)
+				continue
+			}
+			follow(dependency)
+		}
+	}
+	follow(node)
+	return kept
 }
 
 // checked against the schema only, an included pipeline's nodes have no desired state until they're bound

@@ -71,13 +71,13 @@ func TestBitbucketRepo_SplitsAComponentURL_BehavioralBDD(t *testing.T) {
 
 			// Then: the workspace and repository, or an error naming the URL
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("expected an error containing %q, got %v", tc.wantErr, err)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || repositoryName(tc.url) != tc.url {
+					t.Fatalf("expected an error containing %q and the URL as its name, got %v and %s", tc.wantErr, err, repositoryName(tc.url))
 				}
 				return
 			}
-			if err != nil || workspace != tc.wantWorkspace || repo != tc.wantRepo {
-				t.Fatalf("expected %s/%s, got %s/%s and %v", tc.wantWorkspace, tc.wantRepo, workspace, repo, err)
+			if err != nil || workspace != tc.wantWorkspace || repo != tc.wantRepo || repositoryName(tc.url) != workspace+"/"+repo {
+				t.Fatalf("expected %s/%s, got %s/%s, %s and %v", tc.wantWorkspace, tc.wantRepo, workspace, repo, repositoryName(tc.url), err)
 			}
 		})
 	}
@@ -88,15 +88,20 @@ type fakeBitbucket struct {
 	mu        sync.Mutex
 	commits   map[string]string
 	failRepos map[string]bool
+	// by the name of the pipeline the run starts
+	failRuns map[string]bool
 	// how many more polls a repository's runs go on for
 	slowRepos map[string]int
 	started   []startedRun
 	repoOf    map[string]string
+	nameOf    map[string]string
 	polls     map[string]int
 	completed int
 	auth      map[string]bool
 	// how many state reads still get a 503, as when Bitbucket has a bad few minutes
 	outage int
+	// the same for tag lookups
+	lookupOutage int
 }
 
 type startedRun struct {
@@ -113,10 +118,16 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		commits: map[string]string{
 			"example/terraform-cluster@2026-12-01.1": "1111111111111111111111111111111111111111",
 			"example/terraform-service@2026-12-01.1": "2222222222222222222222222222222222222222",
+			"example/terraform-app@2026-12-01.1":     "4444444444444444444444444444444444444444",
+			"example/terraform-app@2026-12-01.2":     "5555555555555555555555555555555555555555",
+			"example/terraform-bot@2026-12-01.1":     "6666666666666666666666666666666666666666",
+			"example/terraform-bot@2026-12-01.2":     "7777777777777777777777777777777777777777",
 		},
 		failRepos: map[string]bool{},
+		failRuns:  map[string]bool{},
 		slowRepos: map[string]int{},
 		repoOf:    map[string]string{},
+		nameOf:    map[string]string{},
 		polls:     map[string]int{},
 		auth:      map[string]bool{},
 	}
@@ -129,6 +140,11 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		fake.auth[r.Header.Get("Authorization")] = true
+		if fake.lookupOutage > 0 {
+			fake.lookupOutage--
+			http.Error(w, `{"error": {"message": "service unavailable"}}`, http.StatusServiceUnavailable)
+			return
+		}
 		hash, ok := fake.commits[r.PathValue("workspace")+"/"+r.PathValue("repo")+"@"+r.PathValue("tag")]
 		if !ok {
 			http.Error(w, `{"error": {"message": "no such tag"}}`, http.StatusNotFound)
@@ -145,7 +161,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		fake.started = append(fake.started, startedRun{repo: repo, query: r.URL.Query(), body: string(body), finishedBefore: fake.completed})
 		number := len(fake.started)
 		uuid := fmt.Sprintf("{run-%d}", number)
-		fake.repoOf[uuid] = repo
+		fake.repoOf[uuid], fake.nameOf[uuid] = repo, r.URL.Query().Get("target.selector.pattern")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"uuid": uuid, "build_number": number, "state": map[string]string{"name": "PENDING"}})
 	})
@@ -163,7 +179,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		state := map[string]any{"name": "IN_PROGRESS", "stage": map[string]string{"name": "RUNNING"}}
 		if fake.polls[uuid] >= finishesAt {
 			result := "SUCCESSFUL"
-			if fake.failRepos[fake.repoOf[uuid]] {
+			if fake.failRepos[fake.repoOf[uuid]] || fake.failRuns[fake.nameOf[uuid]] {
 				result = "FAILED"
 			}
 			state = map[string]any{"name": "COMPLETED", "result": map[string]string{"name": result}}
@@ -176,9 +192,9 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	originalURL, originalInterval := bitbucketAPIURL, pollInterval
-	bitbucketAPIURL, pollInterval = server.URL, 0
-	t.Cleanup(func() { bitbucketAPIURL, pollInterval = originalURL, originalInterval })
+	originalURL, originalInterval, originalDelay := bitbucketAPIURL, pollInterval, retryDelay
+	bitbucketAPIURL, pollInterval, retryDelay = server.URL, 0, 0
+	t.Cleanup(func() { bitbucketAPIURL, pollInterval, retryDelay = originalURL, originalInterval, originalDelay })
 	t.Setenv("BITBUCKET_TOKEN", "example-access-token")
 	return fake
 }
