@@ -21,14 +21,15 @@ import (
 const (
 	ConcurrencyPerDesiredState = "per_desiredstate"
 
-	NodeVariable         = "NODE"
-	EnvironmentVariable  = "ENVIRONMENT"
-	DesiredStateVariable = "DESIREDSTATE"
-	AccountIDVariable    = "AWS_ACCOUNT_ID"
+	NodeVariable                = "NODE"
+	EnvironmentVariable         = "ENVIRONMENT"
+	DesiredStateVariable        = "DESIREDSTATE"
+	DesiredStatesCommitVariable = "DESIREDSTATES_COMMIT"
+	AccountIDVariable           = "AWS_ACCOUNT_ID"
 )
 
 // yago sets these on every step itself, so a node can't set them as inputs or values
-var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable, AccountIDVariable}
+var reservedInputs = []string{NodeVariable, EnvironmentVariable, DesiredStateVariable, DesiredStatesCommitVariable, AccountIDVariable}
 
 // a number keeps every digit, so an account id doesn't turn into 1.23456789012e+11
 func InputString(value any) string {

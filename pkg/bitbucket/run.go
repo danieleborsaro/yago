@@ -1,0 +1,310 @@
+package bitbucket
+
+import (
+	"cmp"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/danieleborsaro/yago/internal/utils/logging"
+	"github.com/danieleborsaro/yago/internal/utils/prompt"
+	"github.com/danieleborsaro/yago/pkg/pipeline"
+)
+
+const (
+	runSucceeded = "SUCCESSFUL"
+	// only Bitbucket refusing a state read counts towards this, a bad moment of its own is waited out
+	maxStateFailures = 5
+)
+
+// overridden by the tests, so they don't wait between polls
+var pollInterval = 15 * time.Second
+
+type runFlags struct {
+	prepareOptions
+	repo          string
+	commit        string
+	isDryRun      bool
+	isAutoApprove bool
+}
+
+type runTarget struct {
+	workspace string
+	repo      string
+	// the component's tag or branch, empty when the node runs in the repository yago runs from
+	ref    string
+	commit string
+}
+
+func newRunCommand() *cobra.Command {
+	flags := &runFlags{}
+
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Start each node's run in its own repository and wait for them all",
+		Long: `Start each node as an on-demand Bitbucket run and wait for them all, failing if any of them fails.
+
+A node with a terraform component runs in that component's repository, at the commit its tag or branch
+points at. Any other node runs in the repository yago runs from, given with --repo and --commit, which
+default to what Bitbucket sets in a pipeline. Every run gets --commit as the variable DESIREDSTATES_COMMIT,
+for the runner to check the desired states out at. A node starts once every node it depends on has
+succeeded, one whose dependency failed doesn't start at all.
+
+Every run is shown first, then started only once yes is typed, or straight away with --auto-approve.
+The pipelines that are posted are written to the save directory too.
+
+Environment variables:
+  BITBUCKET_TOKEN   Access token that can read the nodes' repositories and run their pipelines`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// cobra has checked the flags by now, so nothing failing from here is a usage mistake,
+			// and yago's main prints the error so cobra needn't print it too
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			return runPipeline(flags, cmd.InOrStdin(), cmd.ErrOrStderr())
+		},
+	}
+
+	addNodeFlags(cmd, &flags.prepareOptions)
+	cmd.Flags().StringVar(&flags.repo, "repo", os.Getenv("BITBUCKET_REPO_FULL_NAME"), "Workspace and repository, as workspace/repository, the nodes without a component run in")
+	cmd.Flags().StringVar(&flags.commit, "commit", os.Getenv("BITBUCKET_COMMIT"), "Commit yago runs from, the nodes without a component run on it and every run gets it as DESIREDSTATES_COMMIT")
+	cmd.Flags().BoolVar(&flags.isDryRun, "dry-run", false, "Show the runs without starting them")
+	cmd.Flags().BoolVarP(&flags.isAutoApprove, "auto-approve", "A", false, "Auto approve, do not ask for confirmation")
+
+	return cmd
+}
+
+func runPipeline(flags *runFlags, input io.Reader, output io.Writer) error {
+	token := os.Getenv("BITBUCKET_TOKEN")
+	if token == "" {
+		return fmt.Errorf("set BITBUCKET_TOKEN to an access token that can read the nodes' repositories and run their pipelines")
+	}
+	if flags.commit == "" {
+		return fmt.Errorf("give the commit yago runs from as --commit, every run gets it as %s and Bitbucket sets it in a pipeline", pipeline.DesiredStatesCommitVariable)
+	}
+	client := newBitbucketClient(token)
+
+	logNodeFlags(&flags.prepareOptions)
+	doc, prepared, err := prepare(&flags.prepareOptions)
+	if err != nil {
+		return err
+	}
+	targets := map[string]*runTarget{}
+	for _, node := range prepared {
+		if targets[node.name], err = resolveTarget(client, node, flags.repo, flags.commit); err != nil {
+			return err
+		}
+	}
+
+	_, _ = fmt.Fprintf(output, "yago bb pipeline run will start these, each with %s=%s\n", pipeline.DesiredStatesCommitVariable, flags.commit)
+	for _, node := range prepared {
+		_, _ = fmt.Fprintln(output, describeNode(node, targets[node.name].String(), flags.environments))
+	}
+	if err := logStartOrder(doc); err != nil {
+		return err
+	}
+	if flags.isDryRun {
+		_, _ = fmt.Fprintln(output, "This is a dry run, nothing was started")
+		return nil
+	}
+	if !flags.isAutoApprove {
+		if err := prompt.ConfirmTyped(input, output, "Type yes to go ahead: ", "yes"); err != nil {
+			return fmt.Errorf("nothing was started, %w (use --auto-approve when there is nobody to ask)", err)
+		}
+	}
+	return startAndWait(client, prepared, targets, map[string]string{pipeline.DesiredStatesCommitVariable: flags.commit})
+}
+
+func resolveTarget(client *bitbucketClient, node *preparedNode, homeRepo, homeCommit string) (*runTarget, error) {
+	if node.desiredState == nil || node.desiredState.Terraform == nil {
+		workspace, repo, ok := strings.Cut(homeRepo, "/")
+		if !ok || workspace == "" || repo == "" || homeCommit == "" {
+			return nil, fmt.Errorf("node %s runs in the repository yago runs from, give it as --repo workspace/repository and --commit, Bitbucket sets both in a pipeline", node.name)
+		}
+		return &runTarget{workspace: workspace, repo: repo, commit: homeCommit}, nil
+	}
+
+	component := node.desiredState.Terraform
+	workspace, repo, err := bitbucketRepo(component.URL)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", node.name, err)
+	}
+	ref, isTag := component.Ref()
+	if ref == "" {
+		return nil, fmt.Errorf("node %s's component has neither a tag nor a branch to run", node.name)
+	}
+	refType := "branches"
+	if isTag {
+		refType = "tags"
+	}
+	commit, err := client.commitOf(workspace, repo, refType, ref)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", node.name, err)
+	}
+	return &runTarget{workspace: workspace, repo: repo, ref: ref, commit: commit}, nil
+}
+
+func (t *runTarget) String() string {
+	if t.ref == "" {
+		return fmt.Sprintf("%s/%s at %s", t.workspace, t.repo, shortCommit(t.commit))
+	}
+	return fmt.Sprintf("%s/%s at %s (%s)", t.workspace, t.repo, t.ref, shortCommit(t.commit))
+}
+
+func shortCommit(commit string) string {
+	return commit[:min(len(commit), 12)]
+}
+
+func runLink(target *runTarget, buildNumber int) string {
+	return fmt.Sprintf("https://bitbucket.org/%s/%s/pipelines/results/%d", target.workspace, target.repo, buildNumber)
+}
+
+// a node's run from its start to its outcome, SUCCESSFUL or why it didn't succeed
+type nodeRun struct {
+	*preparedNode
+	target        *runTarget
+	run           *bitbucketRun
+	link          string
+	outcome       string
+	isPauseLogged bool
+	stateFailures int
+}
+
+func (r *nodeRun) succeeded() bool {
+	return r.outcome == runSucceeded
+}
+
+func (r *nodeRun) isWaitedOn() bool {
+	return r.run != nil && r.outcome == ""
+}
+
+type scheduler struct {
+	client    *bitbucketClient
+	variables map[string]string
+	runs      []*nodeRun
+	byName    map[string]*nodeRun
+}
+
+func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map[string]*runTarget, variables map[string]string) error {
+	byName := make(map[string]*nodeRun, len(prepared))
+	for _, node := range prepared {
+		byName[node.name] = &nodeRun{preparedNode: node, target: targets[node.name]}
+	}
+	s := &scheduler{
+		client:    client,
+		variables: variables,
+		runs:      slices.SortedFunc(maps.Values(byName), func(a, b *nodeRun) int { return strings.Compare(a.name, b.name) }),
+		byName:    byName,
+	}
+
+	for {
+		s.startReady()
+		waitedOn := slices.DeleteFunc(slices.Clone(s.runs), func(r *nodeRun) bool { return !r.isWaitedOn() })
+		if len(waitedOn) == 0 {
+			return s.summarise()
+		}
+		time.Sleep(pollInterval)
+		for _, r := range waitedOn {
+			r.poll(s.client)
+		}
+	}
+}
+
+// settling a node, by its run failing to start or not starting at all, can settle what depends on it, so it goes round
+// until a pass settles nothing
+func (s *scheduler) startReady() {
+	for {
+		isSettled := false
+		for _, r := range s.runs {
+			if r.outcome != "" || r.run != nil {
+				continue
+			}
+			isReady, blocker := r.dependenciesDone(s.byName)
+			switch {
+			case blocker != "":
+				r.skip(blocker + " didn't succeed")
+			case isReady:
+				r.start(s.client, s.variables)
+			}
+			isSettled = isSettled || r.outcome != ""
+		}
+		if !isSettled {
+			return
+		}
+	}
+}
+
+func (r *nodeRun) skip(reason string) {
+	r.outcome = "not started, " + reason
+	logging.Warn("Node '%s' %s", r.name, r.outcome)
+}
+
+// a dependency outside the nodes being run counts as done, so a node picked on its own can still start
+func (r *nodeRun) dependenciesDone(byName map[string]*nodeRun) (isReady bool, blocker string) {
+	isReady = true
+	for _, dependency := range r.node.DependsOn {
+		other, isRun := byName[dependency]
+		switch {
+		case !isRun:
+		case other.outcome == "":
+			isReady = false
+		case !other.succeeded():
+			return false, dependency
+		}
+	}
+	return isReady, ""
+}
+
+func (r *nodeRun) start(client *bitbucketClient, variables map[string]string) {
+	run, err := client.startRun(r.target.workspace, r.target.repo, r.target.commit, r.name, r.pipeline, variables)
+	if err != nil {
+		r.outcome = "not started, " + err.Error()
+		logging.Error("Node '%s' %s", r.name, r.outcome)
+		return
+	}
+	r.run, r.link = run, runLink(r.target, run.BuildNumber)
+	logging.Info("Node '%s' started, %s", r.name, r.link)
+}
+
+func (r *nodeRun) poll(client *bitbucketClient) {
+	state, err := client.runState(r.target.workspace, r.target.repo, r.run.UUID)
+	if err != nil {
+		logging.Warn("Couldn't read node '%s's run, %v", r.name, err)
+		if isRefused(err) {
+			r.stateFailures++
+			if r.stateFailures >= maxStateFailures {
+				r.outcome = "unknown, its state couldn't be read"
+			}
+		}
+		return
+	}
+	r.stateFailures = 0
+	switch {
+	case state.State.Name == "COMPLETED":
+		r.outcome = cmp.Or(state.State.Result.Name, "completed with no result")
+		logging.Info("Node '%s' finished, %s, %s", r.name, r.outcome, r.link)
+	case state.State.Stage.Name == "PAUSED" && !r.isPauseLogged:
+		r.isPauseLogged = true
+		logging.Info("Node '%s' is waiting for someone to run its manual step, %s", r.name, r.link)
+	}
+}
+
+func (s *scheduler) summarise() error {
+	logging.Spaces()
+	var failed []string
+	for _, r := range s.runs {
+		logging.Info("  %s: %s %s", r.name, cmp.Or(r.outcome, "not started"), r.link)
+		if !r.succeeded() {
+			failed = append(failed, r.name)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d node(s) didn't succeed, %s", len(failed), strings.Join(failed, ", "))
+	}
+	return nil
+}

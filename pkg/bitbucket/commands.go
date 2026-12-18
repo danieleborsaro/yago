@@ -27,11 +27,12 @@ func newPipelineCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "pipeline",
 		Aliases: []string{"pl"},
-		Short:   "Check pipelines and write the Bitbucket runs their nodes start",
+		Short:   "Check pipelines, write the Bitbucket runs their nodes start and start them",
 	}
 
 	cmd.AddCommand(newValidateCommand())
 	cmd.AddCommand(newAssembleCommand())
+	cmd.AddCommand(newRunCommand())
 
 	return cmd
 }
