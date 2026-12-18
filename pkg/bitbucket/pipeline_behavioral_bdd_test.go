@@ -96,3 +96,68 @@ func TestPipelineCommands_Validate_BehavioralBDD(t *testing.T) {
 		}
 	}
 }
+
+func TestPipelineCommands_IncludedNodesRunLikeTheirOwn_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A pipeline made of an include validates, every included node under the include's name",
+		CurrentImpl:     "validate loads the pipeline with its includes read from the pipelines repo workdir",
+		ExpectedOutcome: "The included nodes, in the order the included pipeline gives them",
+		Rationale:       "A service deploying the shared ecs way should need nothing more than its desired states",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a pipelines repository with a reusable ecs pipeline and the example app's pipeline including it
+	repo := t.TempDir()
+	writeFiles(t, repo, map[string]string{
+		"pipelines/ecs-deploy.yaml": `---
+schema: 1.0.0
+namespace: yago
+kind: Pipeline
+pipeline:
+  nodes:
+    cluster:
+      steps:
+        - template: templates/terraform.yaml
+    waf:
+      depends_on: [cluster]
+      steps:
+        - template: templates/terraform.yaml
+    service:
+      depends_on: [waf]
+      steps:
+        - template: templates/terraform.yaml
+`,
+		"example/app/pipeline.yaml": `---
+schema: 1.0.0
+namespace: yago
+kind: Pipeline
+pipeline:
+  includes:
+    ecs:
+      path: pipelines/ecs-deploy.yaml
+      desiredstates:
+        cluster: example/app/cluster/deploy/desiredstate.yaml
+        waf: example/app/waf/deploy/desiredstate.yaml
+        service: example/app/service/deploy/desiredstate.yaml
+`,
+	})
+	pipelineFile := filepath.Join(repo, "example/app/pipeline.yaml")
+
+	t.Run("validates", func(t *testing.T) {
+		logs := captureLogs(t)
+
+		// When: it's validated with the pipelines repository
+		cmd := newPipelineCommand()
+		cmd.SetArgs([]string{"validate", "-f", pipelineFile, "-p", repo})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: it has the three included nodes, in the included pipeline's order
+		for _, want := range []string{"is valid, 3 node(s)", "1. ecs_cluster", "2. ecs_waf", "3. ecs_service"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatalf("expected the log to contain %q, got\n%s", want, logs.String())
+			}
+		}
+	})
+}

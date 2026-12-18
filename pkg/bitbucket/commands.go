@@ -1,6 +1,7 @@
 package bitbucket
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -34,14 +35,14 @@ func newPipelineCommand() *cobra.Command {
 }
 
 func newValidateCommand() *cobra.Command {
-	var pipelineFile string
+	var pipelineFile, pipelinesWorkdir string
 
 	cmd := &cobra.Command{
 		Use:     "validate",
 		Aliases: []string{"v"},
 		Short:   "Check a pipeline against its schema and its dependency graph",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			doc, err := pipeline.LoadDocument(pipelineFile)
+			doc, err := pipeline.LoadDocument(pipelineFile, cmp.Or(pipelinesWorkdir, "."))
 			if err != nil {
 				return err
 			}
@@ -51,6 +52,7 @@ func newValidateCommand() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&pipelineFile, "pipeline", "f", "", "Pipeline file")
+	cmd.Flags().StringVarP(&pipelinesWorkdir, "pipelines-repo-workdir", "p", "", "Pipelines repository working directory, the included pipelines' paths are relative to it, the current directory if not provided")
 	_ = cmd.MarkFlagRequired("pipeline")
 
 	return cmd

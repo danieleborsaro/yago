@@ -18,7 +18,7 @@
     },
     "pipeline": {
       "type": "object",
-      "required": ["nodes"],
+      "anyOf": [{"required": ["nodes"]}, {"required": ["includes"]}],
       "additionalProperties": false,
       "properties": {
         "nodes": {
@@ -30,11 +30,60 @@
           "additionalProperties": {
             "$ref": "#/definitions/node"
           }
+        },
+        "includes": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "Other pipelines whose nodes become part of this one, each included node named after its include, as ecs_service for an include called ecs",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/include"
+          }
         }
       }
     }
   },
   "definitions": {
+    "include": {
+      "type": "object",
+      "required": ["path", "desiredstates"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path of the pipeline to include, relative to the pipelines repository"
+        },
+        "desiredstates": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "The desired state each included node runs. Only the nodes named here come in, and one left out passes what it depends on to what depended on it",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "depends_on": {
+          "type": "object",
+          "description": "Nodes of this pipeline, or another include by its name, that an included node waits for as well",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "step": {
       "type": "object",
       "required": ["template"],
@@ -78,7 +127,7 @@
         "depends_on": {
           "type": "array",
           "uniqueItems": true,
-          "description": "The nodes this node waits for",
+          "description": "The nodes this node waits for, or an include by its name, which means every node the include brought in",
           "items": {
             "type": "string"
           }

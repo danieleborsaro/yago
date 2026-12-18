@@ -79,7 +79,7 @@ func TestPipelineDocument_KeepsEveryDigitOfANumberInput_BehavioralBDD(t *testing
 		"        BUILD_ID: 9007199254740993\n        RATE: 1.5\n      steps:\n        - template: t.yaml\n")
 
 	// When: it's loaded
-	doc, err := LoadDocument(path)
+	doc, err := LoadDocument(path, filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPipelineDocument_ChecksItsSchemaAndGraph_BehavioralBDD(t *testing.T) {
 		path := writePipeline(t, examplePipeline)
 
 		// When: it's loaded
-		doc, err := LoadDocument(path)
+		doc, err := LoadDocument(path, filepath.Dir(path))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,7 +180,7 @@ func TestPipelineDocument_ChecksItsSchemaAndGraph_BehavioralBDD(t *testing.T) {
 			path := writePipeline(t, tc.content)
 
 			// When: it's loaded
-			_, err := LoadDocument(path)
+			_, err := LoadDocument(path, filepath.Dir(path))
 
 			// Then: it fails naming the problem
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

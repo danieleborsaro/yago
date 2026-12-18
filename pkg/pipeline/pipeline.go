@@ -53,7 +53,14 @@ type Document struct {
 }
 
 type Pipeline struct {
-	Nodes map[string]Node `json:"nodes"`
+	Nodes    map[string]Node    `json:"nodes"`
+	Includes map[string]Include `json:"includes"`
+}
+
+type Include struct {
+	Path          string              `json:"path"`
+	DesiredStates map[string]string   `json:"desiredstates"`
+	DependsOn     map[string][]string `json:"depends_on"`
 }
 
 type Node struct {
@@ -64,6 +71,9 @@ type Node struct {
 	Values          map[string]string `json:"values"`
 	Concurrency     string            `json:"concurrency"`
 	StepConcurrency int               `json:"step_concurrency"`
+	// the include that brought the node in and the file it read the node from, empty for a pipeline's own nodes
+	IncludedBy   string `json:"-"`
+	IncludedFrom string `json:"-"`
 }
 
 type Step struct {
@@ -72,10 +82,14 @@ type Step struct {
 	Approval string `json:"approval"`
 }
 
-func LoadDocument(path string) (*Document, error) {
+// an include's path starts at root, the pipelines repository, the same as a template's does
+func LoadDocument(path, root string) (*Document, error) {
 	doc, err := readDocument(path)
 	if err != nil {
 		return nil, err
+	}
+	if err := doc.unfoldIncludes(root); err != nil {
+		return nil, fmt.Errorf("pipeline %s: %w", path, err)
 	}
 	if err := doc.Validate(); err != nil {
 		return nil, fmt.Errorf("pipeline %s: %w", path, err)
@@ -83,6 +97,7 @@ func LoadDocument(path string) (*Document, error) {
 	return doc, nil
 }
 
+// checked against the schema only, an included pipeline's nodes have no desired state until they're bound
 func readDocument(path string) (*Document, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
