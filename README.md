@@ -192,7 +192,7 @@ are no TerraformModule or TerraformWorkspace tags.
 
 `yago bb pipeline` (`yago bitbucket pipeline`, or `pl` for short) works with pipeline documents. A pipeline lists the
 nodes of a stack whose parts live in different repositories, the templates of Bitbucket steps each node runs and the
-nodes it waits for:
+nodes it waits for. `assemble` writes the Bitbucket pipeline each node would run in its own repository:
 
 ```yaml
 schema: 1.0.0
@@ -224,9 +224,24 @@ pipeline:
         - template: templates/smoke-test.yaml   # no desired state, so it runs once
 ```
 
+A template is a plain list of Bitbucket steps. A node with a desired state runs each of its templates once per
+environment given with `-e`, every environment taking a step before any of them moves on to the next. yago puts an
+`export` line at the top of every step's script and after-script with `NODE`, `ENVIRONMENT`, `DESIREDSTATE` (the
+desired state's path in the desired states repository), `AWS_ACCOUNT_ID` when the environment's configuration names one
+as `project_properties_eco.aws_account_id`, and the node's `inputs` and `values`. It also sets each step's
+`concurrency-group`, so only one run at a time touches a desired state in an environment, or in every environment with
+`concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A node without a desired
+state runs its templates once.
+
 `if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
 like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
-than `||` outside them.
+than `||` outside them. A template whose `if` is false in an environment is left out there, and one whose `approval`
+holds waits for someone before its first step. Everything after that in the environment waits with it, and goes after
+every step that doesn't wait, so dev never sits behind prod's approval. Bitbucket never sees a condition, yago works
+them out when it writes the run, so a template of a node with a desired state sets no `trigger` of its own, the same as
+no `concurrency-group`. A node left with nothing to run in the environments given isn't run at all, and what
+depends on it goes ahead without it. A node whose run Bitbucket would refuse, one starting on a step that waits for
+someone or with more than 100 steps, is refused before anything is sent.
 
 A pipeline can take another pipeline's nodes with `includes`, so a way of deploying something is written once and
 every service that deploys that way uses it. The included pipeline has the nodes, their steps and their order, but no
@@ -266,6 +281,30 @@ nodes have no desired states.
 | Command | What it does |
 |---|---|
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
+| `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
+
+A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command
+`yago cci` reads its pipelines from, runs as that pipeline file says at the pin's tag or branch. Its whole entry comes
+from there, its `steps`, `depends_on`, `values` and the rest, and its templates' and includes' paths start from that
+repository's root, so an included pipeline is read at the same tag. One desired states commit says exactly how each
+node runs, the same way it pins the root and the configuration, and each node can be on its own version:
+
+```yaml
+desiredstate:
+  components:
+    pipelines:
+      git:
+        url: git@bitbucket.org:example/pipelines.git
+        branch: ''
+        tag: !!str 2026-12-01.1
+        path: my-stack/pipeline.yaml        # the pipeline file the node's entry is in
+```
+
+The node needs the same name and desired state there as in the pipeline given with `-f`. `-p` points every node at a
+pipelines repository's working directory instead, with their entries from `-f`, which is how to try changes that
+aren't tagged yet. A node without a pin keeps its entry from `-f` and reads its templates from the current directory.
+`-D` is the desired states repository's working directory, which the nodes' desired states are relative to. `-n` picks
+nodes, every node when left out.
 
 ### Examples
 

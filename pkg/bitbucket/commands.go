@@ -2,6 +2,7 @@ package bitbucket
 
 import (
 	"cmp"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -26,10 +27,11 @@ func newPipelineCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "pipeline",
 		Aliases: []string{"pl"},
-		Short:   "Check pipelines",
+		Short:   "Check pipelines and write the Bitbucket runs their nodes start",
 	}
 
 	cmd.AddCommand(newValidateCommand())
+	cmd.AddCommand(newAssembleCommand())
 
 	return cmd
 }
@@ -56,6 +58,87 @@ func newValidateCommand() *cobra.Command {
 	_ = cmd.MarkFlagRequired("pipeline")
 
 	return cmd
+}
+
+func addNodeFlags(cmd *cobra.Command, options *prepareOptions) {
+	cmd.Flags().StringVarP(&options.pipelineFile, "pipeline", "f", "", "Pipeline file")
+	cmd.Flags().StringVarP(&options.pipelinesWorkdir, "pipelines-repo-workdir", "p", "", "Pipelines repository working directory, the templates' paths are relative to it, if not provided each node's entry and template come from the pipeline its desiredstate pins, or the current directory when it pins none")
+	cmd.Flags().StringVarP(&options.desiredStatesRoot, "desiredstates-root", "D", ".", "Desired states repository working directory, the nodes' desired states are relative to it")
+	cmd.Flags().StringVarP(&options.configurationRoot, "configuration-root", "c", "", "Configuration file for one node in one environment, if not provided it will be cloned as per desiredstate")
+	cmd.Flags().StringSliceVarP(&options.nodes, "node", "n", nil, "Node to use, repeat for more, every node when left out")
+	cmd.Flags().StringSliceVarP(&options.environments, "environment", "e", nil, "Environment the nodes with a desired state run in, repeat for more")
+	cmd.Flags().StringVarP(&options.save, "save", "s", filepath.Join(".gitops", "pipelines"), "Directory the rendered pipelines are written to")
+	_ = cmd.MarkFlagRequired("pipeline")
+}
+
+func logNodeFlags(options *prepareOptions) {
+	logging.Info("Pipeline:       '%s'", options.pipelineFile)
+	logging.Info("Pipelines repo: '%s'", options.pipelinesWorkdir)
+	logging.Info("Desired states: '%s'", options.desiredStatesRoot)
+	logging.Info("Config:         '%s'", options.configurationRoot)
+	logging.Info("Nodes:          '%s'", strings.Join(options.nodes, ", "))
+	logging.Info("Environments:   '%s'", strings.Join(options.environments, ", "))
+	logging.Info("Save:           '%s'", options.save)
+	logging.Spaces()
+}
+
+func newAssembleCommand() *cobra.Command {
+	options := &prepareOptions{}
+
+	cmd := &cobra.Command{
+		Use:     "assemble",
+		Aliases: []string{"A"},
+		Short:   "Write the Bitbucket pipeline each node would run, without running anything",
+		Long: `Write the Bitbucket pipeline each node would run in its own repository, one file per node,
+and log the order the nodes would start in. Nothing is sent to Bitbucket.
+
+A node with a desired state runs each step of its template once per environment given with -e,
+with its values read from that environment's configuration. A node without one runs its template once.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			logNodeFlags(options)
+			doc, prepared, err := prepare(options)
+			if err != nil {
+				return err
+			}
+			for _, node := range prepared {
+				for line := range strings.SplitSeq(describeNode(node, componentRepo(node), options.environments), "\n") {
+					logging.Info("%s", line)
+				}
+			}
+			logging.Spaces()
+			return logStartOrder(doc)
+		},
+	}
+
+	addNodeFlags(cmd, options)
+	return cmd
+}
+
+// a block per node, so what pins and includes made of it can be seen before anything runs
+func describeNode(node *preparedNode, runsIn string, environments []string) string {
+	header := "  - " + node.name
+	if len(node.node.DependsOn) > 0 {
+		header += ", after " + strings.Join(node.node.DependsOn, ", ")
+	}
+	where := "      runs in " + runsIn
+	if node.desiredState != nil {
+		where += " for " + strings.Join(environments, ", ")
+	}
+	return strings.Join([]string{header, where, "      entry from " + node.source, "      pipeline written to " + node.path}, "\n")
+}
+
+// assemble doesn't ask Bitbucket for the commit, so this is as far as it can tell
+func componentRepo(node *preparedNode) string {
+	if node.desiredState == nil || node.desiredState.Terraform == nil {
+		return "the repository yago runs from"
+	}
+	component := node.desiredState.Terraform
+	repository := component.URL
+	if workspace, repo, err := bitbucketRepo(component.URL); err == nil {
+		repository = workspace + "/" + repo
+	}
+	ref, _ := component.Ref()
+	return repository + " at " + ref
 }
 
 func logStartOrder(doc *pipeline.Document) error {
