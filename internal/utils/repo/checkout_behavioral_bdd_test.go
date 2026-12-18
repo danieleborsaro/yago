@@ -103,6 +103,69 @@ func TestRepositoryCheckoutRef_AnyRefKind_BehavioralBDD(t *testing.T) {
 	}
 }
 
+func TestRepositoryCheckoutRef_FullRefName_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A full ref name checks out exactly that ref, even with a branch named after it",
+		CurrentImpl:     "Repository.CheckoutRef resolves a ref starting with refs/ as it's written, before trying it as a branch name",
+		ExpectedOutcome: "HEAD detached at the tag's or the remote branch's commit, not at the branch that shares its name",
+		Rationale:       "A pin to an exact tag is how a pipeline says which version runs, and a branch called refs/tags/<tag> mustn't stand in for it",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	for _, tt := range []struct {
+		name       string
+		ref        string
+		removed    string
+		wantErr    string
+		wantBranch string
+	}{
+		{name: "a tag", ref: "refs/tags/v2.0.0"},
+		{name: "a remote branch", ref: "refs/remotes/origin/feature"},
+		{name: "a tag that's gone", ref: "refs/tags/v2.0.0", removed: "v2.0.0", wantErr: "not a branch, tag or commit", wantBranch: "main"},
+		{name: "a remote branch that's gone", ref: "refs/remotes/origin/feature", removed: "origin/feature", wantErr: "not a branch, tag or commit", wantBranch: "main"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Given: a clone on main with a local branch named after the full ref, pointing at main, and maybe the ref
+			// itself gone
+			fx := newCheckoutFixture(t)
+			gitCmd(t, fx.clone, "branch", tt.ref, "main")
+			switch tt.removed {
+			case "v2.0.0":
+				gitCmd(t, fx.clone, "tag", "-d", tt.removed)
+			case "origin/feature":
+				gitCmd(t, fx.clone, "branch", "-r", "-d", tt.removed)
+			}
+			r, err := NewRepository(fx.clone, &RepoConfig{Logger: logging.NewLogger(logging.ERROR)})
+			if err != nil {
+				t.Fatalf("NewRepository: %v", err)
+			}
+
+			// When: the full ref is checked out
+			err = r.CheckoutRef(tt.ref)
+
+			// Then: HEAD is at the ref's own commit, detached, or it fails with HEAD left on main
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("CheckoutRef(%q) error = %v, want one containing %q", tt.ref, err, tt.wantErr)
+				}
+				if got := gitCmd(t, fx.clone, "rev-parse", "HEAD"); got != fx.mainHash {
+					t.Errorf("HEAD moved to %s after a failed checkout, want %s", got, fx.mainHash)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("CheckoutRef(%q): %v", tt.ref, err)
+				}
+				if got := gitCmd(t, fx.clone, "rev-parse", "HEAD"); got != fx.featHash {
+					t.Errorf("HEAD = %s, want %s", got, fx.featHash)
+				}
+			}
+			if got := gitCmd(t, fx.clone, "branch", "--show-current"); got != tt.wantBranch {
+				t.Errorf("current branch = %q, want %q", got, tt.wantBranch)
+			}
+		})
+	}
+}
+
 func TestRepositoryCheckoutRef_UnknownRef_BehavioralBDD(t *testing.T) {
 	contract := BehavioralContract{
 		Behavior:        "Refuse to check out a ref that doesn't exist",
