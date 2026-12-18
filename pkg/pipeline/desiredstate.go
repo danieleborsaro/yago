@@ -31,6 +31,8 @@ func (c *GitComponent) Ref() (ref string, isTag bool) {
 type DesiredStateInfo struct {
 	// the root the node's run goes to, nil when the desired state has none
 	Terraform *GitComponent
+	// the pipeline file the node's entry and template come from, nil when the desired state pins none
+	Pipelines *GitComponent
 
 	content       map[string]any
 	meta          map[string]any
@@ -60,6 +62,8 @@ func ReadDesiredState(path string) (*DesiredStateInfo, error) {
 	info := &DesiredStateInfo{content: content, meta: meta, schemaVersion: doc.GetSchemaVersion()}
 	info.Terraform = gitComponent(content, append(schemaLocator(meta, doc.GetSchemaVersion(), "terraformSourceCodeRepo"),
 		wrapper.TerraformSourceCodeRepoFallback, wrapper.TerraformYagoRepoFallback))
+	// yago cci reads its pipelines from the same component, hence the concourse key
+	info.Pipelines = gitComponent(content, schemaLocator(meta, doc.GetSchemaVersion(), "concoursePipelinesRepo"))
 	return info, nil
 }
 

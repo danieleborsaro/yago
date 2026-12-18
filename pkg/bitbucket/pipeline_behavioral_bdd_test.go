@@ -1044,3 +1044,202 @@ pipeline:
 		}
 	})
 }
+
+func TestPinnedPipelines_TakeTheExactTagOrBranch_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A pin to a tag reads the tag and a pin to a branch reads the branch, even when the two share a name",
+		CurrentImpl:     "pinnedPipelines clones the whole pipelines repository and checks out refs/tags/<tag> or the remote branch, one clone for each",
+		ExpectedOutcome: "The tag's entry for the tag pin and the branch's entry for the branch pin, both from one prepare",
+		Rationale:       "git clone --branch takes a branch over a tag of the same name, so a tag pin could quietly run steps and approvals the tag never had",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a pipelines repository where a tag and a branch are both called release, each giving the node its own template
+	t.Setenv("TMPDIR", t.TempDir())
+	repo := t.TempDir()
+	entry := "---\nschema: 1.0.0\nnamespace: yago\nkind: Pipeline\npipeline:\n  nodes:\n    app:\n      desiredstate: app/desiredstate.yaml\n      steps:\n        - template: "
+	runGit(t, repo, "init", "--quiet")
+	writeFiles(t, repo, map[string]string{"pipeline.yaml": entry + "tag.yaml\n"})
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "--quiet", "-m", "tagged")
+	runGit(t, repo, "tag", "release")
+	runGit(t, repo, "checkout", "--quiet", "-b", "release")
+	writeFiles(t, repo, map[string]string{"pipeline.yaml": entry + "branch.yaml\n"})
+	runGit(t, repo, "commit", "--quiet", "-am", "branched")
+
+	pins, err := newPinnedPipelines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pins.remove()
+
+	for _, tc := range []struct {
+		name string
+		pin  pipeline.GitComponent
+		want string
+	}{
+		{name: "the tag", pin: pipeline.GitComponent{URL: repo, Tag: "release", Path: "pipeline.yaml"}, want: "tag.yaml"},
+		{name: "the branch", pin: pipeline.GitComponent{URL: repo, Branch: "release", Path: "pipeline.yaml"}, want: "branch.yaml"},
+	} {
+		t.Run("a pin to "+tc.name, func(t *testing.T) {
+			// When: the node's entry is read through the pin
+			node, _, err := pins.entry("app", "app/desiredstate.yaml", &tc.pin)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Then: it's the entry at exactly that ref
+			if node.Steps[0].Template != tc.want {
+				t.Fatalf("expected %s, got %s", tc.want, node.Steps[0].Template)
+			}
+		})
+	}
+}
+
+const pinnedPipeline = `---
+schema: 1.0.0
+namespace: yago
+kind: Pipeline
+pipeline:
+  nodes:
+    cluster:
+      desiredstate: example/app/cluster/deploy/desiredstate.yaml
+      steps:
+        - template: templates/deploy.yaml
+    service:
+      desiredstate: example/app/service/deploy/desiredstate.yaml
+      steps:
+        - template: templates/deploy.yaml
+`
+
+func TestPipelineCommands_NodesComeFromThePipelineTheirDesiredStatePins_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A node's entry and template come from the pipeline file its desired state pins, at the pin's tag",
+		CurrentImpl:     "prepare clones the desired state's pipelines component at its tag or branch when no pipelines repo workdir is given, takes the node's entry from the pipeline file the pin names and its template from that clone",
+		ExpectedOutcome: "The node runs as its pinned tag says rather than as main or the pipeline file given say, a pipelines repo workdir that's given still wins, and a node without a pin keeps its entry and reads its template from the current directory",
+		Rationale:       "One desired states commit should say exactly how each node runs, the same way it pins the root and the configuration, and each node can be on its own version",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a pipelines repository whose tag has the service waiting for the cluster, planning and then waiting for
+	// approval in dev, which main and the pipeline file given both leave out, each with its own deploy template
+	t.Setenv("TMPDIR", t.TempDir())
+	pipelinesRepo := t.TempDir()
+	runGit(t, pipelinesRepo, "init", "--quiet")
+	writeFiles(t, pipelinesRepo, map[string]string{
+		"pipeline.yaml": strings.Replace(pinnedPipeline,
+			"      desiredstate: example/app/service/deploy/desiredstate.yaml\n      steps:\n        - template: templates/deploy.yaml\n",
+			"      desiredstate: example/app/service/deploy/desiredstate.yaml\n      depends_on: [cluster]\n      steps:\n"+
+				"        - template: templates/plan.yaml\n        - template: templates/deploy.yaml\n"+
+				"          approval: project_properties_env.infra_environment == \"development\"\n", 1),
+		"templates/plan.yaml":   "- step:\n    name: tagged plan $ENVIRONMENT\n    script:\n      - echo plan\n",
+		"templates/deploy.yaml": strings.Replace(deployTemplate, "deploy", "tagged deploy", 1),
+	})
+	runGit(t, pipelinesRepo, "add", ".")
+	runGit(t, pipelinesRepo, "commit", "--quiet", "-m", "tagged pipeline")
+	runGit(t, pipelinesRepo, "tag", "2026-12-01.1")
+	writeFiles(t, pipelinesRepo, map[string]string{
+		"pipeline.yaml":         pinnedPipeline,
+		"templates/deploy.yaml": strings.Replace(deployTemplate, "deploy", "untagged deploy", 1),
+	})
+	runGit(t, pipelinesRepo, "commit", "--quiet", "-am", "pipeline on main")
+	pipelineFile := filepath.Join(t.TempDir(), "pipeline.yaml")
+	writeFiles(t, filepath.Dir(pipelineFile), map[string]string{"pipeline.yaml": pinnedPipeline})
+
+	// and the service's desired state pinning that pipeline file at the tag, the cluster's pinning nothing
+	cluster := "example/app/cluster/deploy/desiredstate.yaml"
+	service := "example/app/service/deploy/desiredstate.yaml"
+	pin := "    pipelines:\n      git:\n        url: " + pipelinesRepo + "\n        branch: ''\n        tag: !!str 2026-12-01.1\n        path: pipeline.yaml\n"
+	configurations := writeConfigurationRepo(t, cluster, service)
+	desiredStates := t.TempDir()
+	writeFiles(t, desiredStates, map[string]string{
+		cluster: desiredStateFixture(cluster, "git@bitbucket.org:example/terraform-cluster.git", "2026-12-01.1", configurations, "dev"),
+		service: strings.Replace(desiredStateFixture(service, "git@bitbucket.org:example/terraform-service.git", "2026-12-01.1", configurations, "dev"), "  configuration:\n", pin+"  configuration:\n", 1),
+	})
+
+	// and a current directory with a template of its own
+	current := t.TempDir()
+	writeFiles(t, current, map[string]string{"templates/deploy.yaml": strings.Replace(deployTemplate, "deploy", "current deploy", 1)})
+	t.Chdir(current)
+
+	assemble := func(t *testing.T, file string, args ...string) (string, *bytes.Buffer, error) {
+		t.Helper()
+		logs := captureLogs(t)
+		save := t.TempDir()
+		cmd := newPipelineCommand()
+		cmd.SetArgs(append([]string{"assemble", "-f", file, "-D", desiredStates, "-e", "dev", "-s", save}, args...))
+		return save, logs, cmd.Execute()
+	}
+
+	t.Run("runs a pinned node as its tag says", func(t *testing.T) {
+		// When: both nodes are assembled without a pipelines repo workdir
+		save, logs, err := assemble(t, pipelineFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: the service runs the tag's templates after the cluster, its deploy in dev waiting for someone, and the
+		// cluster keeps its entry and runs the current directory's template
+		if got, want := layout(t, readRendered(t, filepath.Join(save, "service.yaml")), "service"), []string{"step: tagged plan dev", "manual: tagged deploy dev"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("expected the service %v, got %v", want, got)
+		}
+		if got, want := layout(t, readRendered(t, filepath.Join(save, "cluster.yaml")), "cluster"), []string{"step: current deploy dev"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("expected the cluster %v, got %v", want, got)
+		}
+		for _, want := range []string{"1. cluster", "2. service"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatalf("expected the start order to contain %q, got\n%s", want, logs.String())
+			}
+		}
+
+		// and the log shows the service's entry and dependency from the tag, the cluster's from the file given
+		for _, want := range []string{
+			"  - service, after cluster",
+			"      entry from pipeline.yaml at 2026-12-01.1",
+			"      entry from " + pipelineFile,
+		} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatalf("expected the log to contain %q, got\n%s", want, logs.String())
+			}
+		}
+
+		// and the clone it read the pin from is gone again
+		if leftovers, _ := filepath.Glob(filepath.Join(os.TempDir(), "yago-pipelines-*")); len(leftovers) > 0 {
+			t.Fatalf("expected the pinned clone to be removed, found %v", leftovers)
+		}
+	})
+
+	t.Run("a pipelines repo workdir that's given still wins", func(t *testing.T) {
+		// Given: a local pipelines repository with a template that isn't tagged anywhere
+		local := t.TempDir()
+		writeFiles(t, local, map[string]string{"templates/deploy.yaml": strings.Replace(deployTemplate, "deploy", "local deploy", 1)})
+
+		// When: both nodes are assembled with it
+		save, logs, err := assemble(t, pipelineFile, "-p", local)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: the service runs as the pipeline file given says, with the local template
+		if got, want := layout(t, readRendered(t, filepath.Join(save, "service.yaml")), "service"), []string{"step: local deploy dev"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("expected %v, got %v", want, got)
+		}
+		if !strings.Contains(logs.String(), "1. cluster, service") {
+			t.Fatalf("expected both nodes to start together, got\n%s", logs.String())
+		}
+	})
+
+	t.Run("refuses a node its pinned pipeline file doesn't have", func(t *testing.T) {
+		// Given: a pipeline file that calls the service api, which the pinned one doesn't have
+		renamed := filepath.Join(t.TempDir(), "pipeline.yaml")
+		writeFiles(t, filepath.Dir(renamed), map[string]string{"pipeline.yaml": strings.Replace(pinnedPipeline, "    service:", "    api:", 1)})
+
+		// When: the api is assembled
+		_, _, err := assemble(t, renamed, "-n", "api")
+
+		// Then: it fails naming the node and the pin
+		if err == nil || !strings.Contains(err.Error(), "node api isn't in pipeline.yaml at 2026-12-01.1") {
+			t.Fatalf("expected an error naming the node and the pin, got %v", err)
+		}
+	})
+}

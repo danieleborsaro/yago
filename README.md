@@ -283,9 +283,28 @@ nodes have no desired states.
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 | `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
 
-`-p` is the pipelines repository's working directory, which the templates' and includes' paths start from, the current
-directory by default. `-D` is the desired states repository's working directory, which the nodes' desired states are
-relative to. `-n` picks nodes, every node when left out.
+A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command
+`yago cci` reads its pipelines from, runs as that pipeline file says at the pin's tag or branch. Its whole entry comes
+from there, its `steps`, `depends_on`, `values` and the rest, and its templates' and includes' paths start from that
+repository's root, so an included pipeline is read at the same tag. One desired states commit says exactly how each
+node runs, the same way it pins the root and the configuration, and each node can be on its own version:
+
+```yaml
+desiredstate:
+  components:
+    pipelines:
+      git:
+        url: git@bitbucket.org:example/pipelines.git
+        branch: ''
+        tag: !!str 2026-12-01.1
+        path: my-stack/pipeline.yaml        # the pipeline file the node's entry is in
+```
+
+The node needs the same name and desired state there as in the pipeline given with `-f`. `-p` points every node at a
+pipelines repository's working directory instead, with their entries from `-f`, which is how to try changes that
+aren't tagged yet. A node without a pin keeps its entry from `-f` and reads its templates from the current directory.
+`-D` is the desired states repository's working directory, which the nodes' desired states are relative to. `-n` picks
+nodes, every node when left out.
 
 ### Examples
 

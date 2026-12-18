@@ -62,7 +62,7 @@ func newValidateCommand() *cobra.Command {
 
 func addNodeFlags(cmd *cobra.Command, options *prepareOptions) {
 	cmd.Flags().StringVarP(&options.pipelineFile, "pipeline", "f", "", "Pipeline file")
-	cmd.Flags().StringVarP(&options.pipelinesWorkdir, "pipelines-repo-workdir", "p", "", "Pipelines repository working directory, the templates' paths are relative to it, the current directory if not provided")
+	cmd.Flags().StringVarP(&options.pipelinesWorkdir, "pipelines-repo-workdir", "p", "", "Pipelines repository working directory, the templates' paths are relative to it, if not provided each node's entry and template come from the pipeline its desiredstate pins, or the current directory when it pins none")
 	cmd.Flags().StringVarP(&options.desiredStatesRoot, "desiredstates-root", "D", ".", "Desired states repository working directory, the nodes' desired states are relative to it")
 	cmd.Flags().StringVarP(&options.configurationRoot, "configuration-root", "c", "", "Configuration file for one node in one environment, if not provided it will be cloned as per desiredstate")
 	cmd.Flags().StringSliceVarP(&options.nodes, "node", "n", nil, "Node to use, repeat for more, every node when left out")
@@ -114,7 +114,7 @@ with its values read from that environment's configuration. A node without one r
 	return cmd
 }
 
-// a block per node, so what includes made of it can be seen before anything runs
+// a block per node, so what pins and includes made of it can be seen before anything runs
 func describeNode(node *preparedNode, runsIn string, environments []string) string {
 	header := "  - " + node.name
 	if len(node.node.DependsOn) > 0 {
