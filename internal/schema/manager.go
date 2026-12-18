@@ -853,6 +853,8 @@ func (scMan *SchemaManager) GetSchemaContent(namespace string, version SchemaVer
 		schemaKind = "DesiredState"
 	case SchemaTypeConfigurationMeta, SchemaTypeConfigurationContent:
 		schemaKind = "Configuration"
+	case SchemaTypePipeline:
+		schemaKind = "Pipeline"
 	default:
 		return nil, errors.Newf(errors.ErrParam, "unsupported schema type: %s", schemaType)
 	}

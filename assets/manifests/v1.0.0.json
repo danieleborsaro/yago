@@ -54,7 +54,7 @@
           "kind": {
             "type": "string",
             "description": "Document kind this schema applies to",
-            "enum": ["DesiredState", "Configuration"]
+            "enum": ["DesiredState", "Configuration", "Pipeline"]
           },
           "file": {
             "type": "string",

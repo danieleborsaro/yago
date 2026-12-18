@@ -125,6 +125,11 @@ yago sm plan -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 yago sm create -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 yago sm validate -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 
+# Bitbucket pipelines
+yago bb pipeline validate -f my-stack/pipeline.yaml
+yago bb pipeline assemble -f my-stack/pipeline.yaml -e dev
+yago bb pipeline run -f my-stack/pipeline.yaml -e dev
+
 # Enable verbose logging
 yago --verbose desiredstate validate myfile.yaml
 ```
@@ -182,6 +187,85 @@ which merges `project_properties_global`, `_eco`, `_proj` and `_env` (each overr
 `compliance`, `infra_environment`, `project_name_long` and `resource_set_long`, and also uses `app_environment`,
 `app_ecosystem`, `role`, `description`, `custom_tags` and `custom_tags_verbatim`. As no Terraform is involved, there
 are no TerraformModule or TerraformWorkspace tags.
+
+### Bitbucket pipelines
+
+`yago bb pipeline` (`yago bitbucket pipeline`, or `pl` for short) works with pipeline documents. A pipeline lists the
+nodes of a stack whose parts live in different repositories, the templates of Bitbucket steps each node runs and the
+nodes it waits for:
+
+```yaml
+schema: 1.0.0
+namespace: yago
+kind: Pipeline
+pipeline:
+  nodes:
+    cluster:
+      desiredstate: my-stack/cluster/deploy/desiredstate.yaml
+      values:                               # read from each environment's configuration
+        CLUSTER_NAME: cluster_name
+      steps:                                # the templates this node runs, in order
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+    service:
+      desiredstate: my-stack/service/deploy/desiredstate.yaml
+      depends_on: [cluster]
+      steps:
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+          approval: project_properties_env.infra_environment == "production"
+        - template: templates/liveness.yaml
+          if: project_properties_env.infra_environment == "production"
+    smoke_test:
+      depends_on: [service]
+      inputs:
+        URL: https://my-stack.example.com/health
+      steps:
+        - template: templates/smoke-test.yaml   # no desired state, so it runs once
+```
+
+`if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
+like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
+than `||` outside them.
+
+A pipeline can take another pipeline's nodes with `includes`, so a way of deploying something is written once and
+every service that deploys that way uses it. The included pipeline has the nodes, their steps and their order, but no
+desired states, and the pipeline including it binds the nodes it wants to its own:
+
+```yaml
+pipeline:
+  includes:
+    ecs:
+      path: pipelines/ecs-deploy.yaml       # relative to the pipelines repository, like a template
+      desiredstates:
+        cluster: my-service/cluster/deploy/desiredstate.yaml
+        waf: my-service/waf/deploy/desiredstate.yaml
+        service: my-service/service/deploy/desiredstate.yaml
+      depends_on:
+        service: [database]                 # nodes of this pipeline an included one waits for as well
+  nodes:
+    database:
+      desiredstate: my-service/database/deploy/desiredstate.yaml
+      steps:
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+    seed:
+      desiredstate: my-service/seed/deploy/desiredstate.yaml
+      depends_on: [ecs]                     # every node the ecs include brought in
+      steps:
+        - template: templates/seed.yaml
+```
+
+An included node is named after its include, `ecs_service` here, and from then on it's like any other node. A node can
+also wait for a whole include by naming it, as `seed` does, so it doesn't need to know which node finishes last. Only
+the nodes the include binds come in. One left out passes what it depends on to whatever depended on it, so with no
+`alb` bound, the `waf` that waited for it waits for the `cluster` instead. An included pipeline can't include another
+one, and a file that's only meant to be included is checked through the pipelines that include it, as on its own its
+nodes have no desired states.
+
+| Command | What it does |
+|---|---|
+| `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 
 ### Examples
 

@@ -1,0 +1,168 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Draft 07 rather than 2020-12 like the other schemas, yago validates pipeline documents against this one with gojsonschema, which stops at draft 07",
+  "title": "YAGO Pipeline v1.0.0",
+  "description": "A stack's pipeline, each node a template of Bitbucket steps that runs in its own repository, and what each node depends on",
+  "type": "object",
+  "required": ["schema", "kind", "pipeline"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "kind": {
+      "const": "Pipeline"
+    },
+    "pipeline": {
+      "type": "object",
+      "anyOf": [{"required": ["nodes"]}, {"required": ["includes"]}],
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/node"
+          }
+        },
+        "includes": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "Other pipelines whose nodes become part of this one, each included node named after its include, as ecs_service for an include called ecs",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/include"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "include": {
+      "type": "object",
+      "required": ["path", "desiredstates"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path of the pipeline to include, relative to the pipelines repository"
+        },
+        "desiredstates": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "The desired state each included node runs. Only the nodes named here come in, and one left out passes what it depends on to what depended on it",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "depends_on": {
+          "type": "object",
+          "description": "Nodes of this pipeline, or another include by its name, that an included node waits for as well",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["template"],
+      "additionalProperties": false,
+      "properties": {
+        "template": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path of a template, a list of Bitbucket steps, relative to the pipelines repository"
+        },
+        "if": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Run the template only in the environments whose configuration makes this true, comparisons like path == \"value\" or path != \"value\" joined by && and || and grouped with brackets, && binding tighter than || outside them"
+        },
+        "approval": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Wait for someone before the template's first step in the environments whose configuration makes this true, the same kind of condition as if"
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["steps"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The templates the node runs, in order",
+          "items": {
+            "$ref": "#/definitions/step"
+          }
+        },
+        "desiredstate": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path of the node's desired state, relative to the desired states repository. A node with one runs its steps once per environment"
+        },
+        "depends_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "The nodes this node waits for, or an include by its name, which means every node the include brought in",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Values exported at the top of every step the node runs",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "values": {
+          "type": "object",
+          "description": "Values exported like inputs, but read from each environment's configuration, a dot separated path for every name",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "concurrency": {
+          "enum": ["per_environment", "per_desiredstate"],
+          "description": "What a step locks, the desired state in one environment, the default, or the desired state in every environment"
+        },
+        "step_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many environments run each step side by side, one at a time by default"
+        }
+      }
+    }
+  }
+}
