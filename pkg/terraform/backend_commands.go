@@ -1,7 +1,6 @@
 package terraform
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/danieleborsaro/yago/internal/utils/logging"
+	"github.com/danieleborsaro/yago/internal/utils/prompt"
 	"github.com/danieleborsaro/yago/pkg/aws"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -152,7 +152,7 @@ func newBackendProvisionCommand(use, short, long string, plan func(stateBucket) 
 				return nil
 			}
 			if !isAutoApprove {
-				if err := confirmTyped(cmd.InOrStdin(), cmd.ErrOrStderr(), "Type yes to go ahead: ", "yes"); err != nil {
+				if err := prompt.ConfirmTyped(cmd.InOrStdin(), cmd.ErrOrStderr(), "Type yes to go ahead: ", "yes"); err != nil {
 					return fmt.Errorf("nothing was changed, %w (use --auto-approve when there is nobody to ask)", err)
 				}
 			}
@@ -197,7 +197,7 @@ The bucket name has to be typed back first. The KMS key is left alone.`,
 			}
 			if !isForce {
 				// a y/N gets answered by habit, typing the name makes us read which bucket it is
-				if err := confirmTyped(cmd.InOrStdin(), cmd.ErrOrStderr(), "Type the bucket name to delete it: ", name); err != nil {
+				if err := prompt.ConfirmTyped(cmd.InOrStdin(), cmd.ErrOrStderr(), "Type the bucket name to delete it: ", name); err != nil {
 					return fmt.Errorf("state bucket %s was not deleted, %w (use --force when there is nobody to ask)", name, err)
 				}
 			}
@@ -287,15 +287,6 @@ func (t *bucketTarget) writePins(out io.Writer, result *aws.StateBucketResult) e
 	}
 	logging.Info("Add this to the configuration, init reads the bucket and its key from there")
 	return writeBackends(out, formatYAML, map[string]interface{}{backendDeclarationKey: map[string]interface{}{t.region: pins}}, nil)
-}
-
-func confirmTyped(input io.Reader, prompt io.Writer, question, want string) error {
-	_, _ = fmt.Fprint(prompt, question)
-	answer, _ := bufio.NewReader(input).ReadString('\n')
-	if strings.TrimSpace(answer) != want {
-		return fmt.Errorf("what was typed is not %q", want)
-	}
-	return nil
 }
 
 func validateFormat(format string) error {
