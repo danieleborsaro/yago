@@ -74,6 +74,7 @@ type Node struct {
 	Concurrency           string            `json:"concurrency"`
 	StepConcurrency       int               `json:"step_concurrency"`
 	WaitForReturnedStatus *bool             `json:"wait_for_returned_status"`
+	SoftFail              bool              `json:"soft_fail"`
 	// the include that brought the node in and the file it read the node from, empty for a pipeline's own nodes
 	IncludedBy   string `json:"-"`
 	IncludedFrom string `json:"-"`

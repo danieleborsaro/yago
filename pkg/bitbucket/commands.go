@@ -129,6 +129,9 @@ func describeNode(node *preparedNode, runsIn string, environments []string) stri
 	if !node.node.WaitsForReturnedStatus() {
 		written += ", not waited for"
 	}
+	if node.node.SoftFail {
+		written += ", soft fail"
+	}
 	return strings.Join([]string{header, where, "      entry from " + node.source, written}, "\n")
 }
 

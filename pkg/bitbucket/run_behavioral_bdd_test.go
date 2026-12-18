@@ -83,11 +83,13 @@ func TestBitbucketRepo_SplitsAComponentURL_BehavioralBDD(t *testing.T) {
 	}
 }
 
-// every run the fake starts goes on for one poll before it finishes
+// every run the fake starts goes on for one poll before it finishes, or longer in a slow repository
 type fakeBitbucket struct {
 	mu        sync.Mutex
 	commits   map[string]string
 	failRepos map[string]bool
+	// how many more polls a repository's runs go on for
+	slowRepos map[string]int
 	started   []startedRun
 	repoOf    map[string]string
 	polls     map[string]int
@@ -113,6 +115,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 			"example/terraform-service@2026-12-01.1": "2222222222222222222222222222222222222222",
 		},
 		failRepos: map[string]bool{},
+		slowRepos: map[string]int{},
 		repoOf:    map[string]string{},
 		polls:     map[string]int{},
 		auth:      map[string]bool{},
@@ -156,14 +159,15 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		}
 		uuid := r.PathValue("uuid")
 		fake.polls[uuid]++
+		finishesAt := 2 + fake.slowRepos[fake.repoOf[uuid]]
 		state := map[string]any{"name": "IN_PROGRESS", "stage": map[string]string{"name": "RUNNING"}}
-		if fake.polls[uuid] > 1 {
+		if fake.polls[uuid] >= finishesAt {
 			result := "SUCCESSFUL"
 			if fake.failRepos[fake.repoOf[uuid]] {
 				result = "FAILED"
 			}
 			state = map[string]any{"name": "COMPLETED", "result": map[string]string{"name": result}}
-			if fake.polls[uuid] == 2 {
+			if fake.polls[uuid] == finishesAt {
 				fake.completed++
 			}
 		}
@@ -355,6 +359,93 @@ func TestRun_StopsWhatDependsOnAFailure_BehavioralBDD(t *testing.T) {
 	// Then: cobra prints neither the usage, as nothing was wrong with the flags, nor the error, which yago's main prints
 	if strings.Contains(prompt.String(), "Usage:") || strings.Contains(prompt.String(), "Error:") {
 		t.Fatalf("expected cobra to print neither the usage nor the error after a node failed, got\n%s", prompt.String())
+	}
+}
+
+func TestRun_StartsNothingNewOnceANodeFails_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "Once a node fails nothing new starts, whether it depends on that node or not, and the runs already going are waited for",
+		CurrentImpl:     "startAndWait notes the first node to fail without soft_fail, marks every node not yet started as not started, and keeps polling the runs already going until they finish",
+		ExpectedOutcome: "The service, started alongside the failing cluster, is polled until it succeeds, the smoke test waiting on it never starts, and run fails naming the cluster and the smoke test",
+		Rationale:       "Starting more deploys after one has failed spreads the damage, and stopping a run partway can leave an apply half done and its state locked",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a fake Bitbucket where the cluster's run fails while the service's, which no longer depends on it, is still going
+	fake := newFakeBitbucket(t, "example/terraform-cluster")
+	fake.slowRepos["example/terraform-service"] = 2
+	repo, pipelineFile, desiredStates := runFixture(t)
+	writeFiles(t, repo, map[string]string{"example/app/pipeline.yaml": strings.Replace(runPipelineYAML, "      depends_on: [cluster]\n", "", 1)})
+
+	// When: it's run with auto approve
+	_, logs, err := runCommand(t, "", "-f", pipelineFile, "-p", repo, "-D", desiredStates, "-e", "dev", "-s", t.TempDir(),
+		"--repo", "example/desiredstates", "--commit", "3333333333333333333333333333333333333333", "-A")
+
+	// Then: only the cluster and the service started, and the service was waited for until it succeeded
+	var started []string
+	for _, run := range fake.started {
+		started = append(started, run.repo)
+	}
+	if want := []string{"example/terraform-cluster", "example/terraform-service"}; !reflect.DeepEqual(started, want) {
+		t.Fatalf("expected only %v to start, got %v", want, started)
+	}
+	for _, want := range []string{
+		"Node 'cluster' failed, so nothing else starts",
+		"Node 'smoke_test' not started, nothing else starts after cluster failed",
+		"service: SUCCESSFUL",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("expected the log to contain %q, got\n%s", want, logs.String())
+		}
+	}
+
+	// Then: run fails naming the cluster and the smoke test, not the service
+	if err == nil || !strings.Contains(err.Error(), "2 node(s) didn't succeed, cluster, smoke_test") {
+		t.Fatalf("expected an error naming the cluster and the smoke test, got %v", err)
+	}
+}
+
+func TestRun_ASoftFailingNodeHoldsNothingUp_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A node with soft_fail true can fail without stopping anything, what depends on it starts anyway and run's result leaves it out",
+		CurrentImpl:     "startAndWait counts a soft failing node as done for what depends on it and never stops new starts for it, and the summary leaves it out of the failures",
+		ExpectedOutcome: "The cluster's run fails, the service and the smoke test still start in order, and run succeeds, showing the cluster as soft fail in the plan and the summary",
+		Rationale:       "A check whose failure shouldn't hold a deploy up, like a flaky smoke test, still needs to run and be seen",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a fake Bitbucket where the cluster's run fails, and the cluster set to soft fail
+	fake := newFakeBitbucket(t, "example/terraform-cluster")
+	repo, pipelineFile, desiredStates := runFixture(t)
+	writeFiles(t, repo, map[string]string{"example/app/pipeline.yaml": strings.Replace(runPipelineYAML,
+		"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n",
+		"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n      soft_fail: true\n", 1)})
+
+	// When: it's run with auto approve
+	prompt, logs, err := runCommand(t, "", "-f", pipelineFile, "-p", repo, "-D", desiredStates, "-e", "dev", "-s", t.TempDir(),
+		"--repo", "example/desiredstates", "--commit", "3333333333333333333333333333333333333333", "-A")
+
+	// Then: run succeeds, every node having started once what it depends on finished
+	if err != nil {
+		t.Fatalf("expected run to succeed with only a soft failure, got %v", err)
+	}
+	var order []string
+	for _, run := range fake.started {
+		order = append(order, fmt.Sprintf("%s after %d", run.repo, run.finishedBefore))
+	}
+	if want := []string{"example/terraform-cluster after 0", "example/terraform-service after 1", "example/desiredstates after 2"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("expected %v, got %v", want, order)
+	}
+
+	// Then: the plan and the summary show the cluster as soft fail
+	blocks := planBlocks(prompt.String())
+	for _, name := range []string{"cluster", "service", "smoke_test"} {
+		if strings.Contains(blocks[name], ", soft fail") != (name == "cluster") {
+			t.Fatalf("expected only the cluster's run to be shown as soft fail, got\n%s", prompt.String())
+		}
+	}
+	if !strings.Contains(logs.String(), "cluster: FAILED, soft fail") {
+		t.Fatalf("expected the summary to show the cluster as FAILED, soft fail, got\n%s", logs.String())
 	}
 }
 

@@ -55,8 +55,9 @@ A node with a terraform component runs in that component's repository, at the co
 points at. Any other node runs in the repository yago runs from, given with --repo and --commit, which
 default to what Bitbucket sets in a pipeline. Every run gets --commit as the variable DESIREDSTATES_COMMIT,
 for the runner to check the desired states out at. A node starts once every node it depends on has
-succeeded, one whose dependency failed doesn't start at all. A node with wait_for_returned_status false
-isn't waited for, it counts as succeeded once its run has started.
+succeeded. Once a node fails nothing else starts and the runs already going are waited for, unless the
+node has soft_fail true, then what depends on it starts anyway and the result leaves it out. A node with
+wait_for_returned_status false isn't waited for, it counts as succeeded once its run has started.
 
 Every run is shown first, then started only once yes is typed, or straight away with --auto-approve.
 The pipelines that are posted are written to the save directory too.
@@ -181,6 +182,11 @@ func (r *nodeRun) succeeded() bool {
 	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor
 }
 
+// a soft failing node holds nothing up, whatever its outcome
+func (r *nodeRun) holdsUp() bool {
+	return !r.succeeded() && !r.node.SoftFail
+}
+
 func (r *nodeRun) isWaitedOn() bool {
 	return r.run != nil && r.outcome == ""
 }
@@ -190,6 +196,8 @@ type scheduler struct {
 	variables map[string]string
 	runs      []*nodeRun
 	byName    map[string]*nodeRun
+	// the first node to fail without soft_fail, after which nothing else starts
+	failed string
 }
 
 func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map[string]*runTarget, variables map[string]string) error {
@@ -213,6 +221,7 @@ func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map
 		time.Sleep(pollInterval)
 		for _, r := range waitedOn {
 			r.poll(s.client)
+			s.noteFailure(r)
 		}
 	}
 }
@@ -230,14 +239,25 @@ func (s *scheduler) startReady() {
 			switch {
 			case blocker != "":
 				r.skip(blocker + " didn't succeed")
+			case s.failed != "":
+				r.skip("nothing else starts after " + s.failed + " failed")
 			case isReady:
 				r.start(s.client, s.variables)
+				s.noteFailure(r)
 			}
 			isSettled = isSettled || r.outcome != ""
 		}
 		if !isSettled {
 			return
 		}
+	}
+}
+
+// runs already going are left to finish, stopping one partway could leave an apply half done and its state locked
+func (s *scheduler) noteFailure(r *nodeRun) {
+	if s.failed == "" && r.outcome != "" && r.holdsUp() {
+		s.failed = r.name
+		logging.Warn("Node '%s' failed, so nothing else starts, and the runs already going are left to finish", r.name)
 	}
 }
 
@@ -255,7 +275,7 @@ func (r *nodeRun) dependenciesDone(byName map[string]*nodeRun) (isReady bool, bl
 		case !isRun:
 		case other.outcome == "":
 			isReady = false
-		case !other.succeeded():
+		case other.holdsUp():
 			return false, dependency
 		}
 	}
@@ -305,10 +325,15 @@ func (s *scheduler) summarise() error {
 	logging.Spaces()
 	var failed []string
 	for _, r := range s.runs {
-		logging.Info("  %s: %s %s", r.name, cmp.Or(r.outcome, "not started"), r.link)
-		if !r.succeeded() {
+		outcome := cmp.Or(r.outcome, "not started")
+		switch {
+		case r.succeeded():
+		case r.node.SoftFail:
+			outcome += ", soft fail"
+		default:
 			failed = append(failed, r.name)
 		}
+		logging.Info("  %s: %s %s", r.name, outcome, r.link)
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%d node(s) didn't succeed, %s", len(failed), strings.Join(failed, ", "))
