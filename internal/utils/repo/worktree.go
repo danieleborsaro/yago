@@ -100,6 +100,14 @@ func WorktreeHead(path string) (Head, error) {
 	return headOf(top), nil
 }
 
+// CommitOf gives the full hash of the commit a branch, tag or commit is in the repository holding path
+func CommitOf(path, ref string) (string, error) {
+	if err := RejectOptionLike("commit", ref); err != nil {
+		return "", err
+	}
+	return gitOutput(path, "rev-parse", "--verify", ref+"^{commit}")
+}
+
 // a detached HEAD has no branch and a new branch has no commit, neither is an error
 func headOf(top string) Head {
 	branch, _ := gitOutput(top, "symbolic-ref", "--quiet", "--short", "HEAD")

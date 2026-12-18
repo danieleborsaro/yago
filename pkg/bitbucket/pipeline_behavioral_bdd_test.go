@@ -947,6 +947,20 @@ func TestPipelineCommands_Assemble_BehavioralBDD(t *testing.T) {
 			t.Fatalf("expected the log to say prod_check is left out, got\n%s", logs.String())
 		}
 	})
+
+	t.Run("refuses one configuration file for two environments", func(t *testing.T) {
+		captureLogs(t)
+
+		// When: a node is assembled for dev and prod with a configuration file given
+		cmd := newPipelineCommand()
+		cmd.SetArgs([]string{"assemble", "-f", filepath.Join(repo, "example/app/pipeline.yaml"), "-p", repo, "-D", desiredStates, "-e", "dev", "-e", "prod", "-n", "cluster", "-c", "configuration.yaml", "-s", t.TempDir()})
+		err := cmd.Execute()
+
+		// Then: it fails, as the file is only one environment's
+		if err == nil || !strings.Contains(err.Error(), "give exactly one environment with it") {
+			t.Fatalf("expected an error about the configuration file, got %v", err)
+		}
+	})
 }
 
 func TestPipelineCommands_IncludedNodesRunLikeTheirOwn_BehavioralBDD(t *testing.T) {
@@ -1048,7 +1062,7 @@ pipeline:
 func TestPinnedPipelines_TakeTheExactTagOrBranch_BehavioralBDD(t *testing.T) {
 	contract := BehavioralContract{
 		Behavior:        "A pin to a tag reads the tag and a pin to a branch reads the branch, even when the two share a name",
-		CurrentImpl:     "pinnedPipelines clones the whole pipelines repository and checks out refs/tags/<tag> or the remote branch, one clone for each",
+		CurrentImpl:     "gitCheckouts clones the whole pipelines repository and checks out refs/tags/<tag> or the remote branch, one clone for each",
 		ExpectedOutcome: "The tag's entry for the tag pin and the branch's entry for the branch pin, both from one prepare",
 		Rationale:       "git clone --branch takes a branch over a tag of the same name, so a tag pin could quietly run steps and approvals the tag never had",
 	}
@@ -1067,7 +1081,7 @@ func TestPinnedPipelines_TakeTheExactTagOrBranch_BehavioralBDD(t *testing.T) {
 	writeFiles(t, repo, map[string]string{"pipeline.yaml": entry + "branch.yaml\n"})
 	runGit(t, repo, "commit", "--quiet", "-am", "branched")
 
-	pins, err := newPinnedPipelines()
+	pins, err := newGitCheckouts()
 	if err != nil {
 		t.Fatal(err)
 	}
