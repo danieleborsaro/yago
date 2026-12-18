@@ -125,6 +125,11 @@ yago sm plan -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 yago sm create -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 yago sm validate -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 
+# Bitbucket pipelines
+yago bb pipeline validate -f my-stack/pipeline.yaml
+yago bb pipeline assemble -f my-stack/pipeline.yaml -e dev
+yago bb pipeline run -f my-stack/pipeline.yaml -e dev
+
 # Enable verbose logging
 yago --verbose desiredstate validate myfile.yaml
 ```
@@ -182,6 +187,43 @@ which merges `project_properties_global`, `_eco`, `_proj` and `_env` (each overr
 `compliance`, `infra_environment`, `project_name_long` and `resource_set_long`, and also uses `app_environment`,
 `app_ecosystem`, `role`, `description`, `custom_tags` and `custom_tags_verbatim`. As no Terraform is involved, there
 are no TerraformModule or TerraformWorkspace tags.
+
+### Bitbucket pipelines
+
+`yago bb pipeline` (`yago bitbucket pipeline`, or `pl` for short) works with pipeline documents. A pipeline lists the
+nodes of a stack whose parts live in different repositories, the templates of Bitbucket steps each node runs and the
+nodes it waits for:
+
+```yaml
+schema: 1.0.0
+namespace: yago
+kind: Pipeline
+pipeline:
+  nodes:
+    cluster:
+      desiredstate: my-stack/cluster/deploy/desiredstate.yaml
+      values:                               # read from each environment's configuration
+        CLUSTER_NAME: cluster_name
+      steps:                                # the templates this node runs, in order
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+    service:
+      desiredstate: my-stack/service/deploy/desiredstate.yaml
+      depends_on: [cluster]
+      steps:
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+    smoke_test:
+      depends_on: [service]
+      inputs:
+        URL: https://my-stack.example.com/health
+      steps:
+        - template: templates/smoke-test.yaml   # no desired state, so it runs once
+```
+
+| Command | What it does |
+|---|---|
+| `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. |
 
 ### Examples
 

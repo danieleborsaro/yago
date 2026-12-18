@@ -11,4 +11,5 @@ const (
 	SchemaTypeDesiredStateAssembled SchemaType = "desiredstate_assembled"
 	SchemaTypeConfigurationMeta     SchemaType = "configuration_meta"
 	SchemaTypeConfigurationContent  SchemaType = "configuration_content"
+	SchemaTypePipeline              SchemaType = "pipeline"
 )

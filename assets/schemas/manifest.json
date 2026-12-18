@@ -29,6 +29,12 @@
       "kind": "Configuration",
       "file": "2.0.0-configuration.json",
       "description": "GitOps configuration schema v2.0.0 - free-named wrappers with explicit type field"
+    },
+    {
+      "version": "1.0.0",
+      "kind": "Pipeline",
+      "file": "1.0.0-pipeline.json",
+      "description": "GitOps pipeline schema v1.0.0 - a stack's nodes, the template each one runs and what it depends on"
     }
   ]
 }

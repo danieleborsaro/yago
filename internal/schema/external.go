@@ -159,9 +159,10 @@ func validateManifestContent(manifest *SchemaManifest) error {
 		validKinds := map[string]bool{
 			"DesiredState":  true,
 			"Configuration": true,
+			"Pipeline":      true,
 		}
 		if !validKinds[schema.Kind] {
-			return errors.Newf(errors.ErrParse, "schema entry %d (version %s) has invalid kind '%s': must be 'DesiredState' or 'Configuration'",
+			return errors.Newf(errors.ErrParse, "schema entry %d (version %s) has invalid kind '%s': must be 'DesiredState', 'Configuration' or 'Pipeline'",
 				i, schema.Version, schema.Kind)
 		}
 	}
