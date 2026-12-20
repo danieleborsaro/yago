@@ -144,8 +144,8 @@ func legacyDesiredStateFixture(path, configurations string, environments ...stri
 func TestValues_ComeFromEachEnvironmentsConfiguration_BehavioralBDD(t *testing.T) {
 	contract := BehavioralContract{
 		Behavior:        "A node's values and its account are read from each environment's configuration",
-		CurrentImpl:     "ResolveValues assembles the terraform wrapper's configuration for each environment, reads every value's dot path from it and the account from project_properties_eco.aws_account_id when it's there",
-		ExpectedOutcome: "Each value and the account as strings per environment, and an error for a missing path or one that isn't a single value",
+		CurrentImpl:     "ResolveValues assembles the terraform wrapper's configuration for an environment, reads every value's dot path from it and the account from project_properties_eco.aws_account_id when it's there",
+		ExpectedOutcome: "Each value and the account as strings, and an error for a missing path or one that isn't a single value",
 		Rationale:       "What differs per account, like the role a run assumes, already lives in the configuration and shouldn't be copied into the pipeline",
 	}
 	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
@@ -185,13 +185,13 @@ tags:
 		paths := map[string]string{"DEPLOY_ROLE": "deploy_role"}
 
 		// When: the values are resolved for dev
-		values, err := ResolveValues(desiredState, configuration, []string{"dev"}, paths)
+		values, err := ResolveValues(desiredState, configuration, "dev", paths)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		// Then: dev's role, and its account, as strings
-		want := map[string]map[string]string{"dev": {"AWS_ACCOUNT_ID": "123456789012", "DEPLOY_ROLE": "arn:aws:iam::123456789012:role/deploy"}}
+		want := map[string]string{"AWS_ACCOUNT_ID": "123456789012", "DEPLOY_ROLE": "arn:aws:iam::123456789012:role/deploy"}
 		if !reflect.DeepEqual(values, want) {
 			t.Fatalf("expected %v, got %v", want, values)
 		}
@@ -201,33 +201,31 @@ tags:
 		captureLogs(t)
 
 		// When: a node that asks for no values is resolved for dev
-		values, err := ResolveValues(desiredState, configuration, []string{"dev"}, nil)
+		values, err := ResolveValues(desiredState, configuration, "dev", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		// Then: dev's account is there anyway
-		want := map[string]map[string]string{"dev": {"AWS_ACCOUNT_ID": "123456789012"}}
+		want := map[string]string{"AWS_ACCOUNT_ID": "123456789012"}
 		if !reflect.DeepEqual(values, want) {
 			t.Fatalf("expected %v, got %v", want, values)
 		}
 	})
 
 	for _, tc := range []struct {
-		name         string
-		path         string
-		environments []string
-		wantErr      string
+		name    string
+		path    string
+		wantErr string
 	}{
-		{name: "a path the configuration doesn't have", path: "missing_role", environments: []string{"dev"}, wantErr: "not found"},
-		{name: "a path to more than one value", path: "tags", environments: []string{"dev"}, wantErr: "isn't a single value"},
-		{name: "one configuration file for two environments", path: "deploy_role", environments: []string{"dev", "prod"}, wantErr: "exactly one environment"},
+		{name: "a path the configuration doesn't have", path: "missing_role", wantErr: "not found"},
+		{name: "a path to more than one value", path: "tags", wantErr: "isn't a single value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captureLogs(t)
 
 			// When: the value is resolved
-			_, err := ResolveValues(desiredState, configuration, tc.environments, map[string]string{"VALUE": tc.path})
+			_, err := ResolveValues(desiredState, configuration, "dev", map[string]string{"VALUE": tc.path})
 
 			// Then: it fails naming the problem
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

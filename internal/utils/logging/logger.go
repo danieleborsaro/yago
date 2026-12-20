@@ -209,6 +209,15 @@ func SetLevel(level LogLevel) {
 	globalLogger.SetLevel(level)
 }
 
+// Quietly keeps info messages out of the log while fn runs, warnings still show and a debug log still gets everything
+func Quietly(fn func()) {
+	if globalLogger.level == INFO {
+		SetLevel(WARN)
+		defer SetLevel(INFO)
+	}
+	fn()
+}
+
 func SetOutput(w io.Writer) {
 	globalLogger.SetOutput(w)
 }

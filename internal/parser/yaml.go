@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/danieleborsaro/yago/internal/schema"
@@ -35,7 +36,8 @@ type YAMLHandler struct {
 	isInterpolation bool
 	schemaManager   *schema.SchemaManager
 	// Track included files to detect circular dependencies
-	includeStack []string
+	includeStack  []string
+	includedFiles []string
 }
 
 // NewYAMLHandler creates a new YAML handler instance.
@@ -211,6 +213,11 @@ func (h *YAMLHandler) loadSingleFile(filePath string) (result string, err error)
 	return string(normalized), nil
 }
 
+// IncludedFiles lists every file an !include has brought in so far, along with the ones those include themselves
+func (h *YAMLHandler) IncludedFiles() []string {
+	return slices.Clone(h.includedFiles)
+}
+
 // processIncludeTags processes !include tags in YAML content
 // This recursively loads included files and replaces the !include tags with their content
 func (h *YAMLHandler) processIncludeTags(node *yaml.Node, baseDir string) error {
@@ -269,6 +276,7 @@ func (h *YAMLHandler) processIncludeTags(node *yaml.Node, baseDir string) error 
 		if err != nil {
 			return errors.Wrapf(errors.ErrParse, err, "failed to load included file: %s", includePath)
 		}
+		h.includedFiles = append(h.includedFiles, fullPath)
 
 		// Parse the included content
 		var includedNode yaml.Node

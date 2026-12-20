@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -472,6 +473,55 @@ func TestLogging_UnsupportedConvenienceFeatures_BehavioralBDD(t *testing.T) {
 	})
 
 	t.Logf("✅ CONTRACT DOCUMENTED: Convenience features are not part of the Go logger")
+}
+
+func TestLogging_Quietly_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "Work that logs a lot can run without filling the log",
+		CurrentImpl:     "Quietly raises the global level from INFO to WARN while the work runs, and leaves any other level alone",
+		ExpectedOutcome: "Its info messages are left out but not its warnings, info shows again after, and a debug log keeps everything",
+		Rationale:       "A few lines for each of hundreds of files would bury the ones someone needs to read",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+	t.Cleanup(func() {
+		SetLevel(INFO)
+		SetOutput(os.Stderr)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		level LogLevel
+		want  string
+	}{
+		{name: "an info log", level: INFO, want: "a warning, after"},
+		{name: "a debug log", level: DEBUG, want: "a detail, a warning, after"},
+		{name: "a log of warnings", level: WARN, want: "a warning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given: the log at that level
+			var logs bytes.Buffer
+			SetOutput(&logs)
+			SetLevel(tc.level)
+
+			// When: some work logs while it runs quietly, and something logs after it
+			Quietly(func() {
+				Info("a detail")
+				Warn("a warning")
+			})
+			Info("after")
+
+			// Then: only what the level and the quiet let through is there
+			var got []string
+			for _, message := range []string{"a detail", "a warning", "after"} {
+				if strings.Contains(logs.String(), message) {
+					got = append(got, message)
+				}
+			}
+			if strings.Join(got, ", ") != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, strings.Join(got, ", "))
+			}
+		})
+	}
 }
 
 // ============================================================================

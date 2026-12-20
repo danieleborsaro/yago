@@ -29,6 +29,10 @@ var pollInterval = 15 * time.Second
 
 type runFlags struct {
 	prepareOptions
+	startFlags
+}
+
+type startFlags struct {
 	repo          string
 	commit        string
 	isDryRun      bool
@@ -74,39 +78,51 @@ Environment variables:
 	}
 
 	addNodeFlags(cmd, &flags.prepareOptions)
-	cmd.Flags().StringVar(&flags.repo, "repo", os.Getenv("BITBUCKET_REPO_FULL_NAME"), "Workspace and repository, as workspace/repository, the nodes without a component run in")
-	cmd.Flags().StringVar(&flags.commit, "commit", os.Getenv("BITBUCKET_COMMIT"), "Commit yago runs from, the nodes without a component run on it and every run gets it as DESIREDSTATES_COMMIT")
-	cmd.Flags().BoolVar(&flags.isDryRun, "dry-run", false, "Show the runs without starting them")
-	cmd.Flags().BoolVarP(&flags.isAutoApprove, "auto-approve", "A", false, "Auto approve, do not ask for confirmation")
+	addStartFlags(cmd, &flags.startFlags)
 
 	return cmd
 }
 
-func runPipeline(flags *runFlags, input io.Reader, output io.Writer) error {
-	token := os.Getenv("BITBUCKET_TOKEN")
-	if token == "" {
-		return fmt.Errorf("set BITBUCKET_TOKEN to an access token that can read the nodes' repositories and run their pipelines")
-	}
-	if flags.commit == "" {
-		return fmt.Errorf("give the commit yago runs from as --commit, every run gets it as %s and Bitbucket sets it in a pipeline", pipeline.DesiredStatesCommitVariable)
-	}
-	client := newBitbucketClient(token)
+func addStartFlags(cmd *cobra.Command, flags *startFlags) {
+	cmd.Flags().StringVar(&flags.repo, "repo", os.Getenv("BITBUCKET_REPO_FULL_NAME"), "Workspace and repository, as workspace/repository, the nodes without a component run in")
+	cmd.Flags().StringVar(&flags.commit, "commit", os.Getenv("BITBUCKET_COMMIT"), "Commit yago runs from, the nodes without a component run on it and every run gets it as DESIREDSTATES_COMMIT")
+	cmd.Flags().BoolVar(&flags.isDryRun, "dry-run", false, "Show the runs without starting them")
+	cmd.Flags().BoolVarP(&flags.isAutoApprove, "auto-approve", "A", false, "Auto approve, do not ask for confirmation")
+}
 
+func runPipeline(flags *runFlags, input io.Reader, output io.Writer) error {
+	client, err := flags.newClient()
+	if err != nil {
+		return err
+	}
 	logNodeFlags(&flags.prepareOptions)
 	doc, prepared, err := prepare(&flags.prepareOptions)
 	if err != nil {
 		return err
 	}
-	targets := map[string]*runTarget{}
 	for _, node := range prepared {
-		if targets[node.name], err = resolveTarget(client, node, flags.repo, flags.commit); err != nil {
+		if node.target, err = resolveTarget(client, node, flags.repo, flags.commit); err != nil {
 			return err
 		}
 	}
+	return flags.showAndStart("run", client, doc, prepared, input, output)
+}
 
-	_, _ = fmt.Fprintf(output, "yago bb pipeline run will start these, each with %s=%s\n", pipeline.DesiredStatesCommitVariable, flags.commit)
+func (flags *startFlags) newClient() (*bitbucketClient, error) {
+	token := os.Getenv("BITBUCKET_TOKEN")
+	if token == "" {
+		return nil, fmt.Errorf("set BITBUCKET_TOKEN to an access token that can read the nodes' repositories and run their pipelines")
+	}
+	if flags.commit == "" {
+		return nil, fmt.Errorf("give the commit yago runs from as --commit, every run gets it as %s and Bitbucket sets it in a pipeline", pipeline.DesiredStatesCommitVariable)
+	}
+	return newBitbucketClient(token), nil
+}
+
+func (flags *startFlags) showAndStart(command string, client *bitbucketClient, doc *pipeline.Document, prepared []*preparedNode, input io.Reader, output io.Writer) error {
+	_, _ = fmt.Fprintf(output, "yago bb pipeline %s will start these, each with %s=%s\n", command, pipeline.DesiredStatesCommitVariable, flags.commit)
 	for _, node := range prepared {
-		_, _ = fmt.Fprintln(output, describeNode(node, targets[node.name].String(), flags.environments))
+		_, _ = fmt.Fprintln(output, describeNode(node, node.target.String()))
 	}
 	if err := logStartOrder(doc); err != nil {
 		return err
@@ -120,7 +136,7 @@ func runPipeline(flags *runFlags, input io.Reader, output io.Writer) error {
 			return fmt.Errorf("nothing was started, %w (use --auto-approve when there is nobody to ask)", err)
 		}
 	}
-	return startAndWait(client, prepared, targets, map[string]string{pipeline.DesiredStatesCommitVariable: flags.commit})
+	return startAndWait(client, prepared, map[string]string{pipeline.DesiredStatesCommitVariable: flags.commit})
 }
 
 func resolveTarget(client *bitbucketClient, node *preparedNode, homeRepo, homeCommit string) (*runTarget, error) {
@@ -170,7 +186,6 @@ func runLink(target *runTarget, buildNumber int) string {
 // a node's run from its start to its outcome, SUCCESSFUL or why it didn't succeed
 type nodeRun struct {
 	*preparedNode
-	target        *runTarget
 	run           *bitbucketRun
 	link          string
 	outcome       string
@@ -196,20 +211,21 @@ type scheduler struct {
 	variables map[string]string
 	runs      []*nodeRun
 	byName    map[string]*nodeRun
-	// the first node to fail without soft_fail, after which nothing else starts
-	failed string
+	// each stack's first node to fail without soft_fail, after which nothing else in the stack starts
+	failed map[string]string
 }
 
-func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map[string]*runTarget, variables map[string]string) error {
+func startAndWait(client *bitbucketClient, prepared []*preparedNode, variables map[string]string) error {
 	byName := make(map[string]*nodeRun, len(prepared))
 	for _, node := range prepared {
-		byName[node.name] = &nodeRun{preparedNode: node, target: targets[node.name]}
+		byName[node.name] = &nodeRun{preparedNode: node}
 	}
 	s := &scheduler{
 		client:    client,
 		variables: variables,
 		runs:      slices.SortedFunc(maps.Values(byName), func(a, b *nodeRun) int { return strings.Compare(a.name, b.name) }),
 		byName:    byName,
+		failed:    map[string]string{},
 	}
 
 	for {
@@ -218,12 +234,17 @@ func startAndWait(client *bitbucketClient, prepared []*preparedNode, targets map
 		if len(waitedOn) == 0 {
 			return s.summarise()
 		}
-		time.Sleep(pollInterval)
+		time.Sleep(pollEvery(len(waitedOn)))
 		for _, r := range waitedOn {
 			r.poll(s.client)
 			s.noteFailure(r)
 		}
 	}
+}
+
+// Bitbucket allows as few as 1,000 calls an hour, so past three runs each one is read less often
+func pollEvery(runs int) time.Duration {
+	return pollInterval * time.Duration((runs+2)/3)
 }
 
 // settling a node, by its run failing to start, not being waited for or not starting at all, can start or settle
@@ -239,8 +260,8 @@ func (s *scheduler) startReady() {
 			switch {
 			case blocker != "":
 				r.skip(blocker + " didn't succeed")
-			case s.failed != "":
-				r.skip("nothing else starts after " + s.failed + " failed")
+			case s.failed[r.stack] != "":
+				r.skip(r.nothingElse() + " starts after " + s.failed[r.stack] + " failed")
 			case isReady:
 				r.start(s.client, s.variables)
 				s.noteFailure(r)
@@ -255,10 +276,17 @@ func (s *scheduler) startReady() {
 
 // runs already going are left to finish, stopping one partway could leave an apply half done and its state locked
 func (s *scheduler) noteFailure(r *nodeRun) {
-	if s.failed == "" && r.outcome != "" && r.holdsUp() {
-		s.failed = r.name
-		logging.Warn("Node '%s' failed, so nothing else starts, and the runs already going are left to finish", r.name)
+	if s.failed[r.stack] == "" && r.outcome != "" && r.holdsUp() {
+		s.failed[r.stack] = r.name
+		logging.Warn("Node '%s' failed, so %s starts, and the runs already going are left to finish", r.name, r.nothingElse())
 	}
+}
+
+func (r *nodeRun) nothingElse() string {
+	if r.stack == "" {
+		return "nothing else"
+	}
+	return "nothing else from " + r.stack
 }
 
 func (r *nodeRun) skip(reason string) {

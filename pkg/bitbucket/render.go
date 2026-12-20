@@ -158,17 +158,20 @@ func renderPerEnvironment(name string, node pipeline.Node, templates [][]map[str
 func renderStep(template map[string]any, name, environment string, node pipeline.Node, values map[string]string) map[string]any {
 	// a shallow copy, so only ever set the step's own keys, anything nested is shared with every other copy
 	step := maps.Clone(template)
-	if stepName, ok := step["name"].(string); ok {
-		expanded := os.Expand(stepName, func(variable string) string {
-			switch variable {
-			case pipeline.NodeVariable:
-				return name
-			case pipeline.EnvironmentVariable:
-				return environment
-			}
-			return "$" + variable
-		})
-		step["name"] = strings.Join(strings.Fields(expanded), " ")
+	// Bitbucket fills no variables into either of these itself
+	for _, key := range []string{"name", "deployment"} {
+		if text, ok := step[key].(string); ok {
+			expanded := os.Expand(text, func(variable string) string {
+				switch variable {
+				case pipeline.NodeVariable:
+					return name
+				case pipeline.EnvironmentVariable:
+					return environment
+				}
+				return "$" + variable
+			})
+			step[key] = strings.Join(strings.Fields(expanded), " ")
+		}
 	}
 	// Bitbucket runs after-script in a shell of its own, so what script exported is gone by then
 	exportLine := exports(name, environment, node, values)

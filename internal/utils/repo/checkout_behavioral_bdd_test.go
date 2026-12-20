@@ -194,6 +194,44 @@ func TestRepositoryCheckoutRef_UnknownRef_BehavioralBDD(t *testing.T) {
 	}
 }
 
+func TestCommitOf_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "Give the full commit hash a branch, tag or commit stands for in the person's own repository",
+		CurrentImpl:     "CommitOf runs git rev-parse --verify <ref>^{commit}, refusing a ref git would read as an option",
+		ExpectedOutcome: "The same 40 character hash however the commit is named, and an error when there's no such commit",
+		Rationale:       "A pipeline that checks out a branch name later on could find it moved, a hash can't",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a clone on main, with a feature commit on top of main's that has an annotated tag
+	fx := newCheckoutFixture(t)
+	for _, tt := range []struct {
+		ref     string
+		want    string
+		wantErr bool
+	}{
+		{ref: "HEAD", want: fx.mainHash},
+		{ref: "lightweight", want: fx.mainHash},
+		{ref: "v2.0.0", want: fx.featHash},
+		{ref: "origin/feature", want: fx.featHash},
+		{ref: fx.featHash[:10], want: fx.featHash},
+		{ref: fx.featHash + "~1", want: fx.mainHash},
+		{ref: fx.mainHash + "~1", wantErr: true},
+		{ref: "does-not-exist", wantErr: true},
+		{ref: "--all", wantErr: true},
+	} {
+		t.Run(tt.ref, func(t *testing.T) {
+			// When: the commit is looked up
+			got, err := CommitOf(fx.clone, tt.ref)
+
+			// Then: it's the whole hash, or an error
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Fatalf("CommitOf(%q) = %q, %v, want %q", tt.ref, got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestSwitchWorktree_BehavioralBDD(t *testing.T) {
 	contract := BehavioralContract{
 		Behavior:        "Check out a branch in the work tree holding a file, the way promote reads each side",

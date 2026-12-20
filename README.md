@@ -129,6 +129,7 @@ yago sm validate -r eu-west-1 -d my-app/secrets/create/desiredstate.yaml
 yago bb pipeline validate -f my-stack/pipeline.yaml
 yago bb pipeline assemble -f my-stack/pipeline.yaml -e dev
 yago bb pipeline run -f my-stack/pipeline.yaml -e dev
+yago bb pipeline trigger --dry-run
 
 # Enable verbose logging
 yago --verbose desiredstate validate myfile.yaml
@@ -229,10 +230,11 @@ A template is a plain list of Bitbucket steps. A node with a desired state runs 
 environment given with `-e`, every environment taking a step before any of them moves on to the next. yago puts an
 `export` line at the top of every step's script and after-script with `NODE`, `ENVIRONMENT`, `DESIREDSTATE` (the
 desired state's path in the desired states repository), `AWS_ACCOUNT_ID` when the environment's configuration names one
-as `project_properties_eco.aws_account_id`, and the node's `inputs` and `values`. It also sets each step's
-`concurrency-group`, so only one run at a time touches a desired state in an environment, or in every environment with
-`concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A node without a desired
-state runs its templates once.
+as `project_properties_eco.aws_account_id`, and the node's `inputs` and `values`. It fills `$NODE` and `$ENVIRONMENT`
+into each step's `name` and `deployment` too, so `deployment: $ENVIRONMENT` deploys every environment to its own. It
+also sets each step's `concurrency-group`, so only one run at a time touches a desired state in an environment, or in
+every environment with `concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A
+node without a desired state runs its templates once.
 
 `if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
 like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
@@ -291,11 +293,16 @@ out, so it suits a check whose failure shouldn't hold a deploy up. If `run` itse
 `max-time`, the runs it started carry on, a paused one can still be approved, nothing after them starts and its summary
 is lost.
 
+Finding the commit a root's tag or branch is at gets three attempts, so a dropped connection or Bitbucket being briefly
+unwell doesn't fail a deploy. Starting a run only ever gets one, as a start that got no answer may have gone through all
+the same.
+
 | Command | What it does |
 |---|---|
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 | `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
 | `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node with a terraform component runs in that component's repository at the commit its tag or branch points at, and any other node in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
+| `trigger` | Works out what a commit changed in the desired states repository, `-D` or the current directory, and starts the pipelines that deploy it the way `run` does, with a run for each environment. Compares `--commit` with the commit before it, or with `--since`. `--repo`, `-s`, `-A`, `--dry-run` and `BITBUCKET_TOKEN` are the same as `run`'s. |
 
 A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command
 `yago cci` reads its pipelines from, runs as that pipeline file says at the pin's tag or branch. Its whole entry comes
@@ -320,6 +327,45 @@ aren't tagged yet. A node without a pin keeps its entry from `-f` and reads its 
 `-D` is the desired states repository's working directory, which the nodes' desired states are relative to. `-n` picks
 nodes, every node when left out. In a Bitbucket pipeline, `--repo` and `--commit` default to the repository and commit
 it runs on.
+
+`trigger` starts the pipelines from a desired states commit, so nobody has to say what to deploy after a merge. It
+works out which desired states the commit changed, and in which environments, then starts the pipeline each of them
+pins. Every environment gets a run of its own, from its first step to its last. A commit that only moves `my-app`'s
+configuration in prod starts one run:
+
+```text
+yago bb pipeline trigger will start these, each with DESIREDSTATES_COMMIT=3333333333333333333333333333333333333333
+  - my-app_deploy_prod
+      runs in example/terraform-my-app at 2026-12-01.1 (444444444444) for prod
+      because its configuration changed
+      entry from pipelines/terraform.yaml at 2026-12-01.1
+      pipeline written to .gitops/pipelines/my-app_deploy_prod.yaml
+```
+
+An environment runs when its own configuration changed, or when something all the environments share did, such as the
+root's tag, whether that's written in the desired state or in a part or a file it includes. When only the pipeline's
+pin moved, it runs if its steps come out different, so a step added for prod doesn't deploy dev. A desired state that
+pins no pipeline is left alone, one that's gone is never destroyed, and everything left out is shown with why.
+
+Most projects are one root with a configuration for each environment, and they can all pin the same baseline, a
+pipeline whose nodes name no desired state. The nodes run whichever desired state pins it:
+
+```yaml
+pipeline:
+  nodes:
+    terraform:
+      steps:
+        - template: templates/terraform-plan.yaml
+        - template: templates/terraform-apply.yaml
+          approval: project_properties_env.infra_environment == "production"
+```
+
+Projects on the same baseline have nothing to do with each other. Ones that pin the same stack wait for each other in
+each environment as its `depends_on` says, when the same commit changes them, so every desired state a stack names has
+to pin it. One that fails, or can't run at all, stops the rest of its stack in that environment and nothing else, and
+`trigger` fails once everything else has finished. A desired state that's still there but that yago can't read any more
+is one that can't run, never one that's gone. Only `--commit` and the commit before it are compared, so `--since` is
+how to start what was held back before, or everything in a push of several commits.
 
 ### Examples
 

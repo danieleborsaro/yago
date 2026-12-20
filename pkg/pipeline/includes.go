@@ -64,29 +64,19 @@ func unfoldInclude(name string, include Include, root string) (map[string]Node, 
 		}
 	}
 
-	// a node the include leaves out passes what it depends on to whatever depended on it
-	var boundDependencies func(dependencies []string, seen map[string]bool) []string
-	boundDependencies = func(dependencies []string, seen map[string]bool) []string {
-		var resolved []string
-		for _, dependency := range dependencies {
-			if seen[dependency] {
-				continue
-			}
-			seen[dependency] = true
-			if _, ok := include.DesiredStates[dependency]; ok {
-				resolved = append(resolved, name+"_"+dependency)
-				continue
-			}
-			resolved = append(resolved, boundDependencies(included.Pipeline.Nodes[dependency].DependsOn, seen)...)
-		}
-		return resolved
+	isBound := func(node string) bool {
+		_, ok := include.DesiredStates[node]
+		return ok
 	}
-
 	unfolded := make(map[string]Node, len(include.DesiredStates))
 	for node, desiredState := range include.DesiredStates {
 		bound := included.Pipeline.Nodes[node]
 		bound.DesiredState = desiredState
-		bound.DependsOn = append(boundDependencies(bound.DependsOn, map[string]bool{}), include.DependsOn[node]...)
+		var dependsOn []string
+		for _, dependency := range included.KeptDependencies(node, isBound) {
+			dependsOn = append(dependsOn, name+"_"+dependency)
+		}
+		bound.DependsOn = append(dependsOn, include.DependsOn[node]...)
 		bound.IncludedBy, bound.IncludedFrom = name, include.Path
 		unfolded[node] = bound
 	}
