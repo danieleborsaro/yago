@@ -125,6 +125,65 @@ func TestDesiredState_SaysWhereANodeRuns_BehavioralBDD(t *testing.T) {
 	})
 }
 
+func TestDesiredState_PinsWhateverItsPipelineRunsIn_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A desired state can pin any kind of repository for its pipeline to run in, not only a Terraform root",
+		CurrentImpl:     "Component reads desiredstate.components.<name>.git, or content.components.sourcecode.<name> in the 1.0.0 layout, with terraform still read where yago tf looks, and an environment counts with a configuration under any name",
+		ExpectedOutcome: "The repository and its tag or branch under the name asked for, nothing for a name it doesn't pin, and the environments its configurations give",
+		Rationale:       "An image, a build of code or anything else we'll have a pipeline for should deploy the same way a root does",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	t.Run("a desired state pinning a docker repository, with a docker configuration", func(t *testing.T) {
+		// Given: a desired state pinning its docker repository to a tag, with only a docker configuration, for billing
+		root := t.TempDir()
+		path := "example/image/build/desiredstate.yaml"
+		fixture := desiredStateFixture(path, "git@bitbucket.org:example/docker-image.git", "2026-12-01.1", "billing")
+		writeFiles(t, root, map[string]string{path: strings.ReplaceAll(fixture, " terraform:\n", " docker:\n")})
+
+		// When: it's read
+		info, err := ReadDesiredState(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: billing is an environment, with a docker configuration and no terraform one
+		if !info.HasEnvironment("billing") || info.Configuration("billing", "docker") == nil || info.Configuration("billing", "terraform") != nil {
+			t.Fatal("expected billing, with a docker configuration and no terraform one")
+		}
+		// Then: the docker repository at its tag, no root, and nothing for a name it doesn't pin
+		if docker := info.Component("docker"); docker == nil || docker.URL != "git@bitbucket.org:example/docker-image.git" || docker.Tag != "2026-12-01.1" {
+			t.Fatalf("expected the docker repository at 2026-12-01.1, got %+v", docker)
+		}
+		if info.Component("terraform") != nil || info.Component("npm") != nil {
+			t.Fatal("expected no root and nothing for npm")
+		}
+	})
+
+	t.Run("a schema 1.0.0 desired state, with another repository next to its root", func(t *testing.T) {
+		// Given: a 1.0.0 desired state pinning a docker repository to a branch, beside its root under content.components.sourcecode
+		root := t.TempDir()
+		path := "example/app/deploy/desiredstate.yaml"
+		docker := "        docker:\n          url: git@bitbucket.org:example/docker-legacy.git\n          branch: main\n          tag: ''\n          path: .\n"
+		fixture := legacyDesiredStateFixture(path, "git@bitbucket.org:example/configurations.git", "dev")
+		writeFiles(t, root, map[string]string{path: strings.Replace(fixture, "      artifacts: {}\n", docker+"      artifacts: {}\n", 1)})
+
+		// When: it's read
+		info, err := ReadDesiredState(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: the docker repository on its branch, and the root where it always was
+		if docker := info.Component("docker"); docker == nil || docker.URL != "git@bitbucket.org:example/docker-legacy.git" || docker.Branch != "main" {
+			t.Fatalf("expected the docker repository on main, got %+v", docker)
+		}
+		if terraform := info.Component("terraform"); terraform == nil || terraform.URL != "git@bitbucket.org:example/terraform-legacy.git" {
+			t.Fatalf("expected the root under content.components.sourcecode, got %+v", terraform)
+		}
+	})
+}
+
 // the 1.0.0 layout, environments under content with each wrapper's configuration as the repository itself
 func legacyDesiredStateFixture(path, configurations string, environments ...string) string {
 	var fixture strings.Builder
@@ -185,7 +244,7 @@ tags:
 		paths := map[string]string{"DEPLOY_ROLE": "deploy_role"}
 
 		// When: the values are resolved for dev
-		values, err := ResolveValues(desiredState, configuration, "dev", paths)
+		values, err := ResolveValues(desiredState, configuration, "dev", DefaultComponent, paths)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +260,7 @@ tags:
 		captureLogs(t)
 
 		// When: a node that asks for no values is resolved for dev
-		values, err := ResolveValues(desiredState, configuration, "dev", nil)
+		values, err := ResolveValues(desiredState, configuration, "dev", DefaultComponent, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +284,7 @@ tags:
 			captureLogs(t)
 
 			// When: the value is resolved
-			_, err := ResolveValues(desiredState, configuration, "dev", map[string]string{"VALUE": tc.path})
+			_, err := ResolveValues(desiredState, configuration, "dev", DefaultComponent, map[string]string{"VALUE": tc.path})
 
 			// Then: it fails naming the problem
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

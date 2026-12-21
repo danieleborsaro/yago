@@ -140,7 +140,8 @@ func (flags *startFlags) showAndStart(command string, client *bitbucketClient, d
 }
 
 func resolveTarget(client *bitbucketClient, node *preparedNode, homeRepo, homeCommit string) (*runTarget, error) {
-	if node.desiredState == nil || node.desiredState.Terraform == nil {
+	component := node.component()
+	if component == nil {
 		workspace, repo, ok := strings.Cut(homeRepo, "/")
 		if !ok || workspace == "" || repo == "" || homeCommit == "" {
 			return nil, fmt.Errorf("node %s runs in the repository yago runs from, give it as --repo workspace/repository and --commit, Bitbucket sets both in a pipeline", node.name)
@@ -148,7 +149,6 @@ func resolveTarget(client *bitbucketClient, node *preparedNode, homeRepo, homeCo
 		return &runTarget{workspace: workspace, repo: repo, commit: homeCommit}, nil
 	}
 
-	component := node.desiredState.Terraform
 	workspace, repo, err := bitbucketRepo(component.URL)
 	if err != nil {
 		return nil, fmt.Errorf("node %s: %w", node.name, err)

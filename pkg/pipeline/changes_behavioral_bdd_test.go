@@ -55,6 +55,10 @@ func TestChanges_FindTheEnvironmentsACommitMoved_BehavioralBDD(t *testing.T) {
 	base := pinnedFixture(app, "2026-12-01.1", "dev", "prod")
 	withPart := strings.Replace(base, "self: "+app+"\n", "self: "+app+"\n      shared: shared/part.yaml\n", 1)
 	part := "desiredstate:\n  components:\n    terraform:\n"
+	image := "example/image/build/desiredstate.yaml"
+	imagePinned := func(tag string) string {
+		return strings.ReplaceAll(pinnedFixture(image, tag, "billing"), " terraform:\n", " docker:\n")
+	}
 	bothShared := []Change{
 		{DesiredState: app, Environment: "dev", Reason: ReasonShared},
 		{DesiredState: app, Environment: "prod", Reason: ReasonShared},
@@ -86,6 +90,12 @@ func TestChanges_FindTheEnvironmentsACommitMoved_BehavioralBDD(t *testing.T) {
 			before: map[string]string{app: base},
 			after:  map[string]string{app: pinnedFixture(app, "2026-12-02.1", "dev", "prod")},
 			want:   bothShared,
+		},
+		{
+			name:   "an image's repository moved, with only a docker configuration",
+			before: map[string]string{image: imagePinned("2026-12-01.1")},
+			after:  map[string]string{image: imagePinned("2026-12-02.1")},
+			want:   []Change{{DesiredState: image, Environment: "billing", Reason: ReasonShared}},
 		},
 		{
 			name:   "a part moved",

@@ -171,6 +171,12 @@
           "type": "boolean",
           "default": false,
           "description": "Let the node fail without stopping anything. Once a node fails nothing else starts and the runs already going are waited for, but with true what depends on this node starts anyway and the run's result leaves it out"
+        },
+        "component": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "default": "terraform",
+          "description": "Which of its desired state's components the node runs in, and the name of the configuration it reads in each environment. Left out it's the root, terraform. Anything else gets a pipeline the same way, an image's node says docker and its desired state pins its repository under components.docker and keeps a docker configuration in each environment"
         }
       }
     }

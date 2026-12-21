@@ -236,6 +236,30 @@ also sets each step's `concurrency-group`, so only one run at a time touches a d
 every environment with `concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A
 node without a desired state runs its templates once.
 
+A node runs in its desired state's root, the `terraform` component, and reads each environment's `terraform`
+configuration. A node that names another `component` runs in that repository and reads that configuration instead, so
+anything can deploy this way, not only a root. An image's node says `component: docker`, and its desired state pins the
+image's repository under `components.docker` and keeps a `docker` configuration in each environment:
+
+```yaml
+desiredstate:
+  components:
+    docker:
+      git:
+        url: git@bitbucket.org:example/docker-my-image.git
+        branch: ''
+        tag: !!str 2026-12-01.1
+        path: .
+  configuration:
+    prod:
+      docker:
+        git:
+          url: git@bitbucket.org:example/configurations.git
+          branch: ''
+          tag: !!str 2026-12-01.1
+          path: my-image/prod/deploy/configuration.yaml
+```
+
 `if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
 like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
 than `||` outside them. A template whose `if` is false in an environment is left out there, and one whose `approval`
@@ -301,7 +325,7 @@ the same.
 |---|---|
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 | `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
-| `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node with a terraform component runs in that component's repository at the commit its tag or branch points at, and any other node in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
+| `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node runs in the repository its desired state pins for it, at the commit its tag or branch points at, and one without such a repository in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
 | `trigger` | Works out what a commit changed in the desired states repository, `-D` or the current directory, and starts the pipelines that deploy it the way `run` does, with a run for each environment. Compares `--commit` with the commit before it, or with `--since`. `--repo`, `-s`, `-A`, `--dry-run` and `BITBUCKET_TOKEN` are the same as `run`'s. |
 
 A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command

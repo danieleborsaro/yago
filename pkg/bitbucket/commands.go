@@ -146,11 +146,12 @@ func describeNode(node *preparedNode, runsIn string) string {
 
 // assemble doesn't ask Bitbucket for the commit, so this is as far as it can tell
 func componentRepo(node *preparedNode) string {
-	if node.desiredState == nil || node.desiredState.Terraform == nil {
+	component := node.component()
+	if component == nil {
 		return "the repository yago runs from"
 	}
-	ref, _ := node.desiredState.Terraform.Ref()
-	return repositoryName(node.desiredState.Terraform.URL) + " at " + ref
+	ref, _ := component.Ref()
+	return repositoryName(component.URL) + " at " + ref
 }
 
 func logStartOrder(doc *pipeline.Document) error {

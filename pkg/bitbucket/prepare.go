@@ -100,9 +100,16 @@ func prepareNode(options *prepareOptions, checkouts *gitCheckouts, name string, 
 			}
 			result.source = pin.String()
 		}
+		component := result.node.RunsIn()
+		if result.node.Component != "" && result.desiredState.Component(component) == nil {
+			return nil, fmt.Errorf("node %s runs in its desired state's %s repository, which %s doesn't pin", name, component, node.DesiredState)
+		}
 		for _, environment := range options.environments {
 			if !result.desiredState.HasEnvironment(environment) {
 				return nil, fmt.Errorf("node %s's desired state %s has no environment %s", name, node.DesiredState, environment)
+			}
+			if result.desiredState.Configuration(environment, component) == nil {
+				return nil, fmt.Errorf("node %s's desired state %s has no %s configuration for %s", name, node.DesiredState, component, environment)
 			}
 		}
 		result.environments = options.environments
@@ -131,6 +138,14 @@ func renderNode(name string, node pipeline.Node, templatesDir string, environmen
 	}
 	content, err := parser.NewYAMLHandler("").ToString(rendered)
 	return []byte(content), err
+}
+
+// the repository the node's run goes to, nil when it runs in the one yago runs from
+func (n *preparedNode) component() *pipeline.GitComponent {
+	if n.desiredState == nil {
+		return nil
+	}
+	return n.desiredState.Component(n.node.RunsIn())
 }
 
 func (n *preparedNode) write() error {
@@ -181,11 +196,11 @@ func (c *gitCheckouts) values(node pipeline.Node, desiredState *pipeline.Desired
 		file := configuration
 		var err error
 		if file == "" {
-			if file, _, err = c.pinnedFile(environment+"'s configuration", desiredState.Configuration(environment)); err != nil {
+			if file, _, err = c.pinnedFile(environment+"'s configuration", desiredState.Configuration(environment, node.RunsIn())); err != nil {
 				return nil, err
 			}
 		}
-		if values[environment], err = pipeline.ResolveValues(desiredState.File, file, environment, paths); err != nil {
+		if values[environment], err = pipeline.ResolveValues(desiredState.File, file, environment, node.RunsIn(), paths); err != nil {
 			return nil, err
 		}
 	}

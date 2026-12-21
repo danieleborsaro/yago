@@ -68,6 +68,7 @@ type Include struct {
 type Node struct {
 	Steps                 []Step            `json:"steps"`
 	DesiredState          string            `json:"desiredstate"`
+	Component             string            `json:"component"`
 	DependsOn             []string          `json:"depends_on"`
 	Inputs                map[string]any    `json:"inputs"`
 	Values                map[string]string `json:"values"`
@@ -84,6 +85,10 @@ type Step struct {
 	Template string `json:"template"`
 	If       string `json:"if"`
 	Approval string `json:"approval"`
+}
+
+func (n *Node) RunsIn() string {
+	return cmp.Or(n.Component, DefaultComponent)
 }
 
 func (n *Node) WaitsForReturnedStatus() bool {

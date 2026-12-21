@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	// the values live in the terraform wrapper's configuration, the same one yago tf and yago sm read
-	configurationWrapper = "terraform"
-	accountIDPath        = "project_properties_eco.aws_account_id"
+	// where a node runs when it names nothing else, the root yago tf deploys, with the configuration yago tf and yago sm read
+	DefaultComponent = "terraform"
+	accountIDPath    = "project_properties_eco.aws_account_id"
 )
 
 type GitComponent struct {
@@ -35,7 +35,7 @@ func (c *GitComponent) String() string {
 
 type DesiredStateInfo struct {
 	File string
-	// the root the node's run goes to, nil when the desired state has none
+	// the root yago tf deploys, nil when the desired state has none
 	Terraform *GitComponent
 	// the pipeline file the node's entry and template come from, nil when the desired state pins none
 	Pipelines *GitComponent
@@ -45,19 +45,39 @@ type DesiredStateInfo struct {
 	schemaVersion string
 }
 
-// an environment counts when yago tf would find its configuration, in whichever layout the desired state's schema keeps it
+// an environment counts when yago would find its configuration for the root, or for another repository the desired
+// state pins, in whichever layout its schema keeps it, so a misspelt name doesn't count
 func (d *DesiredStateInfo) HasEnvironment(environment string) bool {
-	_, err := wrapper.UsableConfigRepoLocators(configurationWrapper, environment, d.content, d.meta, d.schemaVersion)
-	return err == nil
+	return slices.ContainsFunc(d.configurationNames(environment), func(name string) bool {
+		_, err := wrapper.UsableConfigRepoLocators(name, environment, d.content, d.meta, d.schemaVersion)
+		return err == nil && (name == DefaultComponent || d.Component(name) != nil)
+	})
 }
 
-// Configuration is the one the environment pins, nil when it names no repository
-func (d *DesiredStateInfo) Configuration(environment string) *GitComponent {
-	locators, err := wrapper.UsableConfigRepoLocators(configurationWrapper, environment, d.content, d.meta, d.schemaVersion)
+// Configuration is the one the environment keeps under the component's name, nil when it names no repository
+func (d *DesiredStateInfo) Configuration(environment, component string) *GitComponent {
+	locators, err := wrapper.UsableConfigRepoLocators(component, environment, d.content, d.meta, d.schemaVersion)
 	if err != nil {
 		return nil
 	}
 	return gitComponent(d.content, locators)
+}
+
+// Component is the repository the desired state pins under name, in the 2.0.0 or the 1.0.0 layout, nil when it pins none
+func (d *DesiredStateInfo) Component(name string) *GitComponent {
+	if name == DefaultComponent {
+		return d.Terraform
+	}
+	return gitComponent(d.content, []string{"desiredstate.components." + name + ".git", "desiredstate.content.components.sourcecode." + name})
+}
+
+// the 1.0.0 layout keeps an environment's configurations one level down
+func (d *DesiredStateInfo) configurationNames(environment string) []string {
+	settings, _ := d.configurations()[environment].(map[string]any)
+	if legacy, ok := settings["configurations"].(map[string]any); ok {
+		settings = legacy
+	}
+	return slices.Collect(maps.Keys(settings))
 }
 
 func ReadDesiredState(path string) (*DesiredStateInfo, error) {
@@ -112,12 +132,12 @@ func gitComponent(content map[string]any, locators []string) *GitComponent {
 }
 
 // the environment's account comes back with the values whether the node asks for it or not
-func ResolveValues(desiredState, configuration, environment string, paths map[string]string) (map[string]string, error) {
+func ResolveValues(desiredState, configuration, environment, component string, paths map[string]string) (map[string]string, error) {
 	response, err := wrapper.NewBaseService(".", false).Assemble(wrapper.AssembleRequest{
 		DesiredStateFile: desiredState,
 		ConfigFile:       configuration,
 		Environment:      environment,
-		Wrapper:          configurationWrapper,
+		Wrapper:          component,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to assemble %s's configuration for %s: %w", desiredState, environment, err)

@@ -263,6 +263,44 @@ func writeLegacyConfigurationRepo(t *testing.T, desiredState string) string {
 	return repo
 }
 
+// a configuration with only a docker wrapper, naming the image, as an image's build would have
+func writeDockerConfigurationRepo(t *testing.T, desiredState string) string {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	repo := t.TempDir()
+	dir := strings.TrimSuffix(desiredState, "desiredstate.yaml")
+	writeFiles(t, repo, map[string]string{
+		dir + "configuration.yaml": "---\nschema: 2.0.0\nnamespace: yago\nkind: Configuration\nconfiguration:\n  meta:\n    parts:\n      self: " +
+			dir + "configuration.yaml\n  wrappers:\n    docker:\n      parts:\n        docker: " + dir + "docker.yaml\n",
+		dir + "docker.yaml": "---\nimage_name: example-image\n",
+	})
+	runGit(t, repo, "init", "--quiet")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "--quiet", "-m", "configurations")
+	return repo
+}
+
+// an image's desired state pinning its docker repository, with a docker configuration for billing, and a pipeline
+// whose one node builds the image in whichever of the desired state's repositories component names
+func writeImageFixture(t *testing.T, component string) (string, string) {
+	t.Helper()
+	path := "example/image/build/desiredstate.yaml"
+	configurations := writeDockerConfigurationRepo(t, path)
+	desiredStates := t.TempDir()
+	fixture := desiredStateFixture(path, "git@bitbucket.org:example/docker-image.git", "2026-12-01.1", configurations, "billing")
+	writeFiles(t, desiredStates, map[string]string{path: strings.ReplaceAll(fixture, " terraform:\n", " docker:\n")})
+	node := "    image:\n      desiredstate: " + path + "\n"
+	if component != "" {
+		node += "      component: " + component + "\n"
+	}
+	pipelines := t.TempDir()
+	writeFiles(t, pipelines, map[string]string{
+		"pipeline.yaml":        "---\nschema: 1.0.0\nnamespace: yago\nkind: Pipeline\npipeline:\n  nodes:\n" + node + "      values:\n        IMAGE: image_name\n      steps:\n        - template: templates/build.yaml\n",
+		"templates/build.yaml": stepTemplate("build"),
+	})
+	return pipelines, desiredStates
+}
+
 func writeExampleDesiredStates(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -919,6 +957,66 @@ func TestPipelineCommands_Assemble_BehavioralBDD(t *testing.T) {
 			t.Fatalf("expected the node to run in the root under content, got\n%s", logs.String())
 		}
 	})
+
+	t.Run("runs a node in the repository it names, with that repository's configuration", func(t *testing.T) {
+		logs := captureLogs(t)
+		save := t.TempDir()
+
+		// Given: an image's desired state, and a node that builds it in the desired state's docker repository
+		pipelines, imageStates := writeImageFixture(t, "docker")
+
+		// When: it's assembled for billing
+		cmd := newPipelineCommand()
+		cmd.SetArgs([]string{"assemble", "-f", filepath.Join(pipelines, "pipeline.yaml"), "-p", pipelines, "-D", imageStates, "-e", "billing", "-s", save})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Then: it runs in the docker repository at its tag, with the image billing's docker configuration names
+		if !strings.Contains(logs.String(), "runs in example/docker-image at 2026-12-01.1 for billing") {
+			t.Fatalf("expected the node to run in the docker repository, got\n%s", logs.String())
+		}
+		written, err := os.ReadFile(filepath.Join(save, "image.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(written), "IMAGE='example-image'") {
+			t.Fatalf("expected the image's name exported, got\n%s", written)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		component string
+		wantErr   string
+	}{
+		{
+			name:      "refuses a node naming a repository its desired state doesn't pin",
+			component: "npm",
+			wantErr:   "runs in its desired state's npm repository, which example/image/build/desiredstate.yaml doesn't pin",
+		},
+		{
+			name:    "refuses an environment with no configuration for the repository the node runs in",
+			wantErr: "has no terraform configuration for billing",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+
+			// Given: the image's desired state, and a node that runs somewhere it has nothing for
+			pipelines, imageStates := writeImageFixture(t, tc.component)
+
+			// When: it's assembled for billing
+			cmd := newPipelineCommand()
+			cmd.SetArgs([]string{"assemble", "-f", filepath.Join(pipelines, "pipeline.yaml"), "-p", pipelines, "-D", imageStates, "-e", "billing", "-s", t.TempDir()})
+			err := cmd.Execute()
+
+			// Then: it fails saying what's missing
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected an error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
 
 	t.Run("leaves out a node with nothing to run in the environments given", func(t *testing.T) {
 		logs := captureLogs(t)

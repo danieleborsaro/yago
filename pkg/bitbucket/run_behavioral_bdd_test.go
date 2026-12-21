@@ -122,6 +122,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 			"example/terraform-app@2026-12-01.2":     "5555555555555555555555555555555555555555",
 			"example/terraform-bot@2026-12-01.1":     "6666666666666666666666666666666666666666",
 			"example/terraform-bot@2026-12-01.2":     "7777777777777777777777777777777777777777",
+			"example/docker-image@2026-12-01.1":      "8888888888888888888888888888888888888888",
 		},
 		failRepos: map[string]bool{},
 		failRuns:  map[string]bool{},
@@ -315,6 +316,35 @@ func TestRun_StartsEachNodeOnceItsDependenciesSucceed_BehavioralBDD(t *testing.T
 	// Then: every call carried the token
 	if !reflect.DeepEqual(fake.auth, map[string]bool{"Bearer example-access-token": true}) {
 		t.Fatalf("expected every call to carry the bearer token, got %v", fake.auth)
+	}
+}
+
+func TestRun_StartsANodeInTheRepositoryItNames_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "run starts a node's run in whichever of its desired state's repositories the node names",
+		CurrentImpl:     "resolveTarget takes the repository the node names, terraform when it names none, and posts the run on the commit its tag points at",
+		ExpectedOutcome: "The image's run in its docker repository, on the commit its tag points at",
+		Rationale:       "An image or a build of code has to run in its own repository the same way a root's deploy does",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	// Given: a fake Bitbucket, and an image's node that runs in its desired state's docker repository
+	fake := newFakeBitbucket(t)
+	pipelines, imageStates := writeImageFixture(t, "docker")
+
+	// When: it's run for billing and yes is typed
+	prompt, _, err := runCommand(t, "yes\n", "-f", filepath.Join(pipelines, "pipeline.yaml"), "-p", pipelines, "-D", imageStates, "-e", "billing",
+		"-s", t.TempDir(), "--repo", "example/desiredstates", "--commit", "3333333333333333333333333333333333333333")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Then: it was shown running in the docker repository, and started there on its tag's commit
+	if !strings.Contains(prompt.String(), "runs in example/docker-image at 2026-12-01.1 (888888888888) for billing") {
+		t.Fatalf("expected the plan to show the docker repository, got\n%s", prompt.String())
+	}
+	if len(fake.started) != 1 || fake.started[0].repo != "example/docker-image" || fake.started[0].query.Get("target.commit.hash") != "8888888888888888888888888888888888888888" {
+		t.Fatalf("expected one run in example/docker-image on its tag's commit, got %+v", fake.started)
 	}
 }
 
