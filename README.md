@@ -231,10 +231,11 @@ environment given with `-e`, every environment taking a step before any of them 
 `export` line at the top of every step's script and after-script with `NODE`, `ENVIRONMENT`, `DESIREDSTATE` (the
 desired state's path in the desired states repository), `AWS_ACCOUNT_ID` when the environment's configuration names one
 as `project_properties_eco.aws_account_id`, and the node's `inputs` and `values`. It fills `$NODE` and `$ENVIRONMENT`
-into each step's `name` and `deployment` too, so `deployment: $ENVIRONMENT` deploys every environment to its own. It
-also sets each step's `concurrency-group`, so only one run at a time touches a desired state in an environment, or in
-every environment with `concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A
-node without a desired state runs its templates once.
+into each step's `name`, `deployment` and `environment` too, so `deployment: $ENVIRONMENT` deploys every environment to
+its own. Bitbucket only lets a pipeline name a `deployment` once, so where a plan and its apply both need the
+environment, use `environment` instead. yago also sets each step's `concurrency-group`, so only one run at a time
+touches a desired state in an environment, or in every environment with `concurrency: per_desiredstate`.
+`step_concurrency` runs that many environments side by side. A node without a desired state runs its templates once.
 
 `if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
 like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
@@ -282,9 +283,12 @@ one, and a file that's only meant to be included is checked through the pipeline
 nodes have no desired states.
 
 `wait_for_returned_status: false` starts a node's run without waiting for it. The node counts as succeeded once its run
-has started, so what depends on it starts straight away, and `run` never sees how it went. That suits a run that waits
-on a person, such as one with an `approval`, which would otherwise keep `run`'s own step going, and billing, until
-someone runs it.
+has started, so what depends on it starts straight away, and `run` never sees how it went.
+
+`wait_for_approval: false` waits for a node's run as far as its `approval`, then counts the node as succeeded. That suits
+a plan with its apply held for someone, as a plan that fails still fails the node, but `run`'s own step doesn't keep
+going, and billing, until they run the apply. What depends on the node starts without that apply, so leave it out where
+something needs the apply first.
 
 Once a node fails, nothing else starts, whether it depends on that node or not. The runs already going are left to
 finish, as stopping one partway could leave an apply half done and its state locked, and `run` waits for them before it

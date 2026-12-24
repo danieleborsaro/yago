@@ -20,6 +20,7 @@ import (
 const (
 	runSucceeded    = "SUCCESSFUL"
 	runNotWaitedFor = "started, not waited for"
+	runAtApproval   = "waiting for approval"
 	// only Bitbucket refusing a state read counts towards this, a bad moment of its own is waited out
 	maxStateFailures = 5
 )
@@ -61,7 +62,8 @@ default to what Bitbucket sets in a pipeline. Every run gets --commit as the var
 for the runner to check the desired states out at. A node starts once every node it depends on has
 succeeded. Once a node fails nothing else starts and the runs already going are waited for, unless the
 node has soft_fail true, then what depends on it starts anyway and the result leaves it out. A node with
-wait_for_returned_status false isn't waited for, it counts as succeeded once its run has started.
+wait_for_returned_status false isn't waited for, it counts as succeeded once its run has started. One with
+wait_for_approval false is waited for as far as its approval, and counts as succeeded once it gets there.
 
 Every run is shown first, then started only once yes is typed, or straight away with --auto-approve.
 The pipelines that are posted are written to the save directory too.
@@ -194,7 +196,7 @@ type nodeRun struct {
 }
 
 func (r *nodeRun) succeeded() bool {
-	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor
+	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor || r.outcome == runAtApproval
 }
 
 // a soft failing node holds nothing up, whatever its outcome
@@ -343,6 +345,9 @@ func (r *nodeRun) poll(client *bitbucketClient) {
 	case state.State.Name == "COMPLETED":
 		r.outcome = cmp.Or(state.State.Result.Name, "completed with no result")
 		logging.Info("Node '%s' finished, %s, %s", r.name, r.outcome, r.link)
+	case state.State.Stage.Name == "PAUSED" && !r.node.WaitsForApproval():
+		r.outcome = runAtApproval
+		logging.Info("Node '%s' is %s, %s", r.name, r.outcome, r.link)
 	case state.State.Stage.Name == "PAUSED" && !r.isPauseLogged:
 		r.isPauseLogged = true
 		logging.Info("Node '%s' is waiting for someone to run its manual step, %s", r.name, r.link)

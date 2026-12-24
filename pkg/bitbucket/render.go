@@ -158,8 +158,8 @@ func renderPerEnvironment(name string, node pipeline.Node, templates [][]map[str
 func renderStep(template map[string]any, name, environment string, node pipeline.Node, values map[string]string) map[string]any {
 	// a shallow copy, so only ever set the step's own keys, anything nested is shared with every other copy
 	step := maps.Clone(template)
-	// Bitbucket fills no variables into either of these itself
-	for _, key := range []string{"name", "deployment"} {
+	// Bitbucket fills no variables into any of these itself
+	for _, key := range []string{"name", "deployment", "environment"} {
 		if text, ok := step[key].(string); ok {
 			expanded := os.Expand(text, func(variable string) string {
 				switch variable {

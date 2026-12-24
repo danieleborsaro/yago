@@ -162,6 +162,11 @@
           "minimum": 1,
           "description": "How many environments run each step side by side, one at a time by default"
         },
+        "wait_for_approval": {
+          "type": "boolean",
+          "default": true,
+          "description": "Wait for someone to run the node's approval. With false the node counts as succeeded once its run gets to the approval, so what depends on it starts without what the approval holds back, but a step that fails before it still fails the node"
+        },
         "wait_for_returned_status": {
           "type": "boolean",
           "default": true,

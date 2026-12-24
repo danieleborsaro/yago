@@ -80,7 +80,7 @@ type bitbucketRun struct {
 		// PENDING, IN_PROGRESS or COMPLETED
 		Name  string `json:"name"`
 		Stage struct {
-			// RUNNING, or PAUSED at a manual step
+			// RUNNING, PAUSED at a manual step, or HALTED behind another run in the same environment
 			Name string `json:"name"`
 		} `json:"stage"`
 		Result struct {

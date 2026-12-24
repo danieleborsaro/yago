@@ -74,6 +74,7 @@ type Node struct {
 	Concurrency           string            `json:"concurrency"`
 	StepConcurrency       int               `json:"step_concurrency"`
 	WaitForReturnedStatus *bool             `json:"wait_for_returned_status"`
+	WaitForApproval       *bool             `json:"wait_for_approval"`
 	SoftFail              bool              `json:"soft_fail"`
 	// the include that brought the node in and the file it read the node from, empty for a pipeline's own nodes
 	IncludedBy   string `json:"-"`
@@ -88,6 +89,10 @@ type Step struct {
 
 func (n *Node) WaitsForReturnedStatus() bool {
 	return n.WaitForReturnedStatus == nil || *n.WaitForReturnedStatus
+}
+
+func (n *Node) WaitsForApproval() bool {
+	return n.WaitForApproval == nil || *n.WaitForApproval
 }
 
 // an include's path starts at root, the pipelines repository, the same as a template's does

@@ -92,12 +92,14 @@ type fakeBitbucket struct {
 	failRuns map[string]bool
 	// how many more polls a repository's runs go on for
 	slowRepos map[string]int
-	started   []startedRun
-	repoOf    map[string]string
-	nameOf    map[string]string
-	polls     map[string]int
-	completed int
-	auth      map[string]bool
+	// how many polls a repository's runs sit at their approval before they finish
+	pausedRepos map[string]int
+	started     []startedRun
+	repoOf      map[string]string
+	nameOf      map[string]string
+	polls       map[string]int
+	completed   int
+	auth        map[string]bool
 	// how many state reads still get a 503, as when Bitbucket has a bad few minutes
 	outage int
 	// the same for tag lookups
@@ -123,13 +125,14 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 			"example/terraform-bot@2026-12-01.1":     "6666666666666666666666666666666666666666",
 			"example/terraform-bot@2026-12-01.2":     "7777777777777777777777777777777777777777",
 		},
-		failRepos: map[string]bool{},
-		failRuns:  map[string]bool{},
-		slowRepos: map[string]int{},
-		repoOf:    map[string]string{},
-		nameOf:    map[string]string{},
-		polls:     map[string]int{},
-		auth:      map[string]bool{},
+		failRepos:   map[string]bool{},
+		failRuns:    map[string]bool{},
+		slowRepos:   map[string]int{},
+		pausedRepos: map[string]int{},
+		repoOf:      map[string]string{},
+		nameOf:      map[string]string{},
+		polls:       map[string]int{},
+		auth:        map[string]bool{},
 	}
 	for _, repo := range failRepos {
 		fake.failRepos[repo] = true
@@ -175,8 +178,13 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		}
 		uuid := r.PathValue("uuid")
 		fake.polls[uuid]++
-		finishesAt := 2 + fake.slowRepos[fake.repoOf[uuid]]
-		state := map[string]any{"name": "IN_PROGRESS", "stage": map[string]string{"name": "RUNNING"}}
+		pausesAt := 2 + fake.slowRepos[fake.repoOf[uuid]]
+		finishesAt := pausesAt + fake.pausedRepos[fake.repoOf[uuid]]
+		stage := "RUNNING"
+		if fake.polls[uuid] >= pausesAt {
+			stage = "PAUSED"
+		}
+		state := map[string]any{"name": "IN_PROGRESS", "stage": map[string]string{"name": stage}}
 		if fake.polls[uuid] >= finishesAt {
 			result := "SUCCESSFUL"
 			if fake.failRepos[fake.repoOf[uuid]] || fake.failRuns[fake.nameOf[uuid]] {
@@ -517,6 +525,90 @@ func TestRun_DoesNotWaitForANodeThatSaysNotTo_BehavioralBDD(t *testing.T) {
 	// Then: the summary says the cluster was started and not waited for
 	if !strings.Contains(logs.String(), "cluster: started, not waited for") {
 		t.Fatalf("expected the summary to show the cluster as started, not waited for, got\n%s", logs.String())
+	}
+}
+
+func TestRun_LeavesAnApprovalToSomeone_BehavioralBDD(t *testing.T) {
+	contract := BehavioralContract{
+		Behavior:        "A node with wait_for_approval false is waited for as far as its approval, then it counts as succeeded",
+		CurrentImpl:     "poll settles such a node once its run is paused, and its dependants and the exit code treat that as success, while a run failing before then fails like any other",
+		ExpectedOutcome: "The service starts while the cluster waits for approval and run succeeds, a cluster failing before that fails run, and without the setting the service waits for the cluster to finish",
+		Rationale:       "A plan that fails has to fail the deploy, but waiting for somebody to run the apply would keep yago's own step running and billing until they do",
+	}
+	t.Logf("BEHAVIORAL CONTRACT: %s", contract.Behavior)
+
+	const notWaitedForApproval = "      wait_for_approval: false\n"
+	for _, tc := range []struct {
+		name      string
+		setting   string
+		pausedFor int
+		failRepos []string
+		wantOrder []string
+		wantLog   string
+		wantErr   string
+	}{
+		{
+			name:      "at its approval",
+			setting:   notWaitedForApproval,
+			pausedFor: 3,
+			wantOrder: []string{"example/terraform-cluster after 0", "example/terraform-service after 0", "example/desiredstates after 1"},
+			wantLog:   "cluster: waiting for approval",
+		},
+		{
+			name:      "failing before its approval",
+			setting:   notWaitedForApproval,
+			failRepos: []string{"example/terraform-cluster"},
+			wantOrder: []string{"example/terraform-cluster after 0"},
+			wantLog:   "cluster: FAILED",
+			wantErr:   "3 node(s) didn't succeed, cluster, service, smoke_test",
+		},
+		{
+			name:      "waited for all the way without the setting",
+			pausedFor: 3,
+			wantOrder: []string{"example/terraform-cluster after 0", "example/terraform-service after 1", "example/desiredstates after 2"},
+			wantLog:   "cluster: SUCCESSFUL",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given: a fake Bitbucket where the cluster's run stops at its approval or fails, and the cluster with or without the setting
+			fake := newFakeBitbucket(t, tc.failRepos...)
+			fake.pausedRepos["example/terraform-cluster"] = tc.pausedFor
+			repo, pipelineFile, desiredStates := runFixture(t)
+			writeFiles(t, repo, map[string]string{"example/app/pipeline.yaml": strings.Replace(runPipelineYAML,
+				"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n",
+				"desiredstate: example/app/cluster/deploy/desiredstate.yaml\n"+tc.setting, 1)})
+
+			// When: it's run with auto approve
+			prompt, logs, err := runCommand(t, "", "-f", pipelineFile, "-p", repo, "-D", desiredStates, "-e", "dev", "-s", t.TempDir(),
+				"--repo", "example/desiredstates", "--commit", "3333333333333333333333333333333333333333", "-A")
+
+			// Then: run only fails when the cluster failed before its approval
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("expected an error containing %q, got %v", tc.wantErr, err)
+			}
+
+			// Then: the service started while the cluster was at its approval, or not until it had finished
+			var order []string
+			for _, run := range fake.started {
+				order = append(order, fmt.Sprintf("%s after %d", run.repo, run.finishedBefore))
+			}
+			if !reflect.DeepEqual(order, tc.wantOrder) {
+				t.Fatalf("expected %v, got %v", tc.wantOrder, order)
+			}
+
+			// Then: the plan says so for the cluster only, and the summary says how it was left
+			for name, block := range planBlocks(prompt.String()) {
+				if strings.Contains(block, ", waited for as far as its approval") != (name == "cluster" && tc.setting != "") {
+					t.Fatalf("expected only a cluster with the setting to be shown as waited for as far as its approval, got\n%s", prompt.String())
+				}
+			}
+			if !strings.Contains(logs.String(), tc.wantLog) {
+				t.Fatalf("expected the summary to contain %q, got\n%s", tc.wantLog, logs.String())
+			}
+		})
 	}
 }
 
