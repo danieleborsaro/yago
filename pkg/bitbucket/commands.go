@@ -35,6 +35,7 @@ func newPipelineCommand() *cobra.Command {
 	cmd.AddCommand(newAssembleCommand())
 	cmd.AddCommand(newRunCommand())
 	cmd.AddCommand(newTriggerCommand())
+	cmd.AddCommand(newApproveCommand())
 
 	return cmd
 }

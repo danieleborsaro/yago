@@ -94,12 +94,18 @@ type fakeBitbucket struct {
 	slowRepos map[string]int
 	// how many polls a repository's runs sit at their approval before they finish
 	pausedRepos map[string]int
-	started     []startedRun
-	repoOf      map[string]string
-	nameOf      map[string]string
-	polls       map[string]int
-	completed   int
-	auth        map[string]bool
+	// a run with a manual step waits at it until it's run, unless it's one that fails before then
+	holdsManualSteps bool
+	isHeld           map[string]bool
+	// which held runs had their step run, each with how many runs had finished by then
+	approved     []string
+	refusesSteps bool
+	started      []startedRun
+	repoOf       map[string]string
+	nameOf       map[string]string
+	polls        map[string]int
+	completed    int
+	auth         map[string]bool
 	// how many state reads still get a 503, as when Bitbucket has a bad few minutes
 	outage int
 	// the same for tag lookups
@@ -129,6 +135,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		failRuns:    map[string]bool{},
 		slowRepos:   map[string]int{},
 		pausedRepos: map[string]int{},
+		isHeld:      map[string]bool{},
 		repoOf:      map[string]string{},
 		nameOf:      map[string]string{},
 		polls:       map[string]int{},
@@ -165,6 +172,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 		number := len(fake.started)
 		uuid := fmt.Sprintf("{run-%d}", number)
 		fake.repoOf[uuid], fake.nameOf[uuid] = repo, r.URL.Query().Get("target.selector.pattern")
+		fake.isHeld[uuid] = fake.holdsManualSteps && strings.Contains(string(body), "trigger: manual") && !fake.failRuns[fake.nameOf[uuid]]
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"uuid": uuid, "build_number": number, "state": map[string]string{"name": "PENDING"}})
 	})
@@ -185,7 +193,7 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 			stage = "PAUSED"
 		}
 		state := map[string]any{"name": "IN_PROGRESS", "stage": map[string]string{"name": stage}}
-		if fake.polls[uuid] >= finishesAt {
+		if fake.polls[uuid] >= finishesAt && !fake.isHeld[uuid] {
 			result := "SUCCESSFUL"
 			if fake.failRepos[fake.repoOf[uuid]] || fake.failRuns[fake.nameOf[uuid]] {
 				result = "FAILED"
@@ -196,6 +204,31 @@ func newFakeBitbucket(t *testing.T, failRepos ...string) *fakeBitbucket {
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"uuid": uuid, "state": state})
+	})
+	mux.HandleFunc("GET /repositories/{workspace}/{repo}/pipelines/{uuid}/steps", func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		state := map[string]any{"name": "COMPLETED"}
+		if fake.isHeld[r.PathValue("uuid")] {
+			state = map[string]any{"name": "PENDING", "stage": map[string]string{"name": "PAUSED"}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"values": []any{
+			map[string]any{"uuid": "{plan}", "state": map[string]any{"name": "COMPLETED"}},
+			map[string]any{"uuid": "{apply}", "state": state},
+		}})
+	})
+	mux.HandleFunc("POST /repositories/{workspace}/{repo}/pipelines/{uuid}/steps/{step}/start", func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		uuid := r.PathValue("uuid")
+		if fake.refusesSteps || !fake.isHeld[uuid] || r.PathValue("step") != "{apply}" {
+			http.Error(w, `{"error": {"message": "can not resume"}}`, http.StatusConflict)
+			return
+		}
+		// it runs from here on, the same as one with no manual step does from its start
+		fake.isHeld[uuid], fake.polls[uuid] = false, 0
+		fake.approved = append(fake.approved, fmt.Sprintf("%s after %d", fake.nameOf[uuid], fake.completed))
+		w.WriteHeader(http.StatusAccepted)
 	})
 
 	server := httptest.NewServer(mux)
