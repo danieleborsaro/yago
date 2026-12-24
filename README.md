@@ -231,10 +231,11 @@ environment given with `-e`, every environment taking a step before any of them 
 `export` line at the top of every step's script and after-script with `NODE`, `ENVIRONMENT`, `DESIREDSTATE` (the
 desired state's path in the desired states repository), `AWS_ACCOUNT_ID` when the environment's configuration names one
 as `project_properties_eco.aws_account_id`, and the node's `inputs` and `values`. It fills `$NODE` and `$ENVIRONMENT`
-into each step's `name` and `deployment` too, so `deployment: $ENVIRONMENT` deploys every environment to its own. It
-also sets each step's `concurrency-group`, so only one run at a time touches a desired state in an environment, or in
-every environment with `concurrency: per_desiredstate`. `step_concurrency` runs that many environments side by side. A
-node without a desired state runs its templates once.
+into each step's `name`, `deployment` and `environment` too, so `deployment: $ENVIRONMENT` deploys every environment to
+its own. Bitbucket only lets a pipeline name a `deployment` once, so where a plan and its apply both need the
+environment, use `environment` instead. yago also sets each step's `concurrency-group`, so only one run at a time
+touches a desired state in an environment, or in every environment with `concurrency: per_desiredstate`.
+`step_concurrency` runs that many environments side by side. A node without a desired state runs its templates once.
 
 `if` and `approval` are read from each environment's configuration, the same way `values` are. Both are comparisons
 like `path == "value"` or `path != "value"`, joined by `&&` and `||` and grouped with brackets, `&&` binding tighter
@@ -282,9 +283,34 @@ one, and a file that's only meant to be included is checked through the pipeline
 nodes have no desired states.
 
 `wait_for_returned_status: false` starts a node's run without waiting for it. The node counts as succeeded once its run
-has started, so what depends on it starts straight away, and `run` never sees how it went. That suits a run that waits
-on a person, such as one with an `approval`, which would otherwise keep `run`'s own step going, and billing, until
-someone runs it.
+has started, so what depends on it starts straight away, and `run` never sees how it went.
+
+`wait_for_approval: false` waits for a node's run as far as its `approval`, then counts the node as succeeded. That suits
+a plan with its apply held for someone, as a plan that fails still fails the node, but `run`'s own step doesn't keep
+going, and billing, until they run the apply. What depends on the node starts without that apply, so leave it out where
+something needs the apply first.
+
+`--approval <template>` asks once for everything left waiting like that, instead of once for each run. When every run has
+finished or is at its approval, yago starts one more pipeline in `--repo` from that template, and its steps get the runs
+that are waiting as `WAITING_RUNS`. `approve` reads them from there and runs each one's manual step, once the ones it
+depends on have finished:
+
+```yaml
+- step:
+    name: Plans
+    script:
+      - yago bb pipeline approve --dry-run    # shows each run with its link
+- step:
+    name: Apply
+    trigger: manual
+    script:
+      - yago bb pipeline approve --auto-approve
+```
+
+Every plan was made before the first apply, so an apply that plans again takes in what the ones before it changed. A run
+can still be approved on its own, and `approve` then only waits for it. When an apply fails, nothing else in its stack
+starts. Once it's been fixed and rerun, rerunning the approval's step carries on from there. A stack where something
+failed before its approval isn't asked about at all.
 
 Once a node fails, nothing else starts, whether it depends on that node or not. The runs already going are left to
 finish, as stopping one partway could leave an apply half done and its state locked, and `run` waits for them before it
@@ -301,8 +327,9 @@ the same.
 |---|---|
 | `validate -f <pipeline>` | Checks the pipeline against its schema and that every node can start, and shows the order they start in. `-p` is where it reads its includes from, the current directory by default. |
 | `assemble -f <pipeline> -e <env>` | Writes the Bitbucket pipeline each node would run to `-s` (default `.gitops/pipelines`), one file per node, and shows each node with what it waits for, where it runs and where its entry came from. Doesn't contact Bitbucket. |
-| `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node with a terraform component runs in that component's repository at the commit its tag or branch points at, and any other node in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
-| `trigger` | Works out what a commit changed in the desired states repository, `-D` or the current directory, and starts the pipelines that deploy it the way `run` does, with a run for each environment. Compares `--commit` with the commit before it, or with `--since`. `--repo`, `-s`, `-A`, `--dry-run` and `BITBUCKET_TOKEN` are the same as `run`'s. |
+| `run -f <pipeline> -e <env>` | Shows every run the same way, asks, then starts each node and waits, failing if any run fails. A node with a terraform component runs in that component's repository at the commit its tag or branch points at, and any other node in `--repo` at `--commit`. Every run gets `--commit` as the variable `DESIREDSTATES_COMMIT`. Once a node fails nothing else starts and the runs already going are waited for, unless the node has `soft_fail: true`, and one with `wait_for_returned_status: false` isn't waited for. `--approval` asks for one approval of everything left waiting. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can read the nodes' repositories and run their pipelines. |
+| `trigger` | Works out what a commit changed in the desired states repository, `-D` or the current directory, and starts the pipelines that deploy it the way `run` does, with a run for each environment. Compares `--commit` with the commit before it, or with `--since`. `--repo`, `-s`, `--approval`, `-A`, `--dry-run` and `BITBUCKET_TOKEN` are the same as `run`'s. |
+| `approve` | Shows the runs in `WAITING_RUNS`, asks, then runs each one's manual step in order and waits, failing if any run fails. `-A` doesn't ask, and `--dry-run` only shows the runs. Needs `BITBUCKET_TOKEN`, a token that can run their pipelines. |
 
 A node whose desired state pins a pipeline under `components.pipelines`, the same component the Concourse command
 `yago cci` reads its pipelines from, runs as that pipeline file says at the pin's tag or branch. Its whole entry comes

@@ -35,6 +35,7 @@ func newPipelineCommand() *cobra.Command {
 	cmd.AddCommand(newAssembleCommand())
 	cmd.AddCommand(newRunCommand())
 	cmd.AddCommand(newTriggerCommand())
+	cmd.AddCommand(newApproveCommand())
 
 	return cmd
 }
@@ -135,8 +136,11 @@ func describeNode(node *preparedNode, runsIn string) string {
 		source = fmt.Sprintf("include %s (%s) in %s", node.node.IncludedBy, node.node.IncludedFrom, source)
 	}
 	written := "      pipeline written to " + node.path
-	if !node.node.WaitsForReturnedStatus() {
+	switch {
+	case !node.node.WaitsForReturnedStatus():
 		written += ", not waited for"
+	case !node.node.WaitsForApproval():
+		written += ", waited for as far as its approval"
 	}
 	if node.node.SoftFail {
 		written += ", soft fail"

@@ -2,6 +2,7 @@ package bitbucket
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +21,7 @@ import (
 const (
 	runSucceeded    = "SUCCESSFUL"
 	runNotWaitedFor = "started, not waited for"
+	runAtApproval   = "waiting for approval"
 	// only Bitbucket refusing a state read counts towards this, a bad moment of its own is waited out
 	maxStateFailures = 5
 )
@@ -35,6 +37,7 @@ type runFlags struct {
 type startFlags struct {
 	repo          string
 	commit        string
+	approval      string
 	isDryRun      bool
 	isAutoApprove bool
 }
@@ -61,7 +64,8 @@ default to what Bitbucket sets in a pipeline. Every run gets --commit as the var
 for the runner to check the desired states out at. A node starts once every node it depends on has
 succeeded. Once a node fails nothing else starts and the runs already going are waited for, unless the
 node has soft_fail true, then what depends on it starts anyway and the result leaves it out. A node with
-wait_for_returned_status false isn't waited for, it counts as succeeded once its run has started.
+wait_for_returned_status false isn't waited for, it counts as succeeded once its run has started. One with
+wait_for_approval false is waited for as far as its approval, and counts as succeeded once it gets there.
 
 Every run is shown first, then started only once yes is typed, or straight away with --auto-approve.
 The pipelines that are posted are written to the save directory too.
@@ -86,6 +90,7 @@ Environment variables:
 func addStartFlags(cmd *cobra.Command, flags *startFlags) {
 	cmd.Flags().StringVar(&flags.repo, "repo", os.Getenv("BITBUCKET_REPO_FULL_NAME"), "Workspace and repository, as workspace/repository, the nodes without a component run in")
 	cmd.Flags().StringVar(&flags.commit, "commit", os.Getenv("BITBUCKET_COMMIT"), "Commit yago runs from, the nodes without a component run on it and every run gets it as DESIREDSTATES_COMMIT")
+	cmd.Flags().StringVar(&flags.approval, "approval", "", "Template of a pipeline to start in --repo once the runs are waiting, so one approval there covers them all, each waits for its own when left out")
 	cmd.Flags().BoolVar(&flags.isDryRun, "dry-run", false, "Show the runs without starting them")
 	cmd.Flags().BoolVarP(&flags.isAutoApprove, "auto-approve", "A", false, "Auto approve, do not ask for confirmation")
 }
@@ -108,21 +113,35 @@ func runPipeline(flags *runFlags, input io.Reader, output io.Writer) error {
 	return flags.showAndStart("run", client, doc, prepared, input, output)
 }
 
-func (flags *startFlags) newClient() (*bitbucketClient, error) {
+func clientFromEnvironment() (*bitbucketClient, error) {
 	token := os.Getenv("BITBUCKET_TOKEN")
 	if token == "" {
 		return nil, fmt.Errorf("set BITBUCKET_TOKEN to an access token that can read the nodes' repositories and run their pipelines")
 	}
-	if flags.commit == "" {
-		return nil, fmt.Errorf("give the commit yago runs from as --commit, every run gets it as %s and Bitbucket sets it in a pipeline", pipeline.DesiredStatesCommitVariable)
-	}
 	return newBitbucketClient(token), nil
 }
 
+func (flags *startFlags) newClient() (*bitbucketClient, error) {
+	client, err := clientFromEnvironment()
+	if err == nil && flags.commit == "" {
+		return nil, fmt.Errorf("give the commit yago runs from as --commit, every run gets it as %s and Bitbucket sets it in a pipeline", pipeline.DesiredStatesCommitVariable)
+	}
+	return client, err
+}
+
 func (flags *startFlags) showAndStart(command string, client *bitbucketClient, doc *pipeline.Document, prepared []*preparedNode, input io.Reader, output io.Writer) error {
+	approval, err := flags.loadApproval()
+	if err != nil {
+		return err
+	}
 	_, _ = fmt.Fprintf(output, "yago bb pipeline %s will start these, each with %s=%s\n", command, pipeline.DesiredStatesCommitVariable, flags.commit)
+	runs := make([]*nodeRun, 0, len(prepared))
 	for _, node := range prepared {
 		_, _ = fmt.Fprintln(output, describeNode(node, node.target.String()))
+		runs = append(runs, &nodeRun{preparedNode: node})
+	}
+	if approval != nil {
+		_, _ = fmt.Fprintf(output, "Then one more in %s asks for one approval of everything they leave waiting\n", approval.target)
 	}
 	if err := logStartOrder(doc); err != nil {
 		return err
@@ -136,7 +155,11 @@ func (flags *startFlags) showAndStart(command string, client *bitbucketClient, d
 			return fmt.Errorf("nothing was started, %w (use --auto-approve when there is nobody to ask)", err)
 		}
 	}
-	return startAndWait(client, prepared, map[string]string{pipeline.DesiredStatesCommitVariable: flags.commit})
+	s, err := startAndWait(client, runs, map[string]string{pipeline.DesiredStatesCommitVariable: flags.commit})
+	if approval != nil {
+		err = errors.Join(err, approval.ask(doc, s))
+	}
+	return err
 }
 
 func resolveTarget(client *bitbucketClient, node *preparedNode, homeRepo, homeCommit string) (*runTarget, error) {
@@ -186,6 +209,8 @@ func runLink(target *runTarget, buildNumber int) string {
 // a node's run from its start to its outcome, SUCCESSFUL or why it didn't succeed
 type nodeRun struct {
 	*preparedNode
+	// the run approve was given, started already and waiting at its approval
+	waiting       *bitbucketRun
 	run           *bitbucketRun
 	link          string
 	outcome       string
@@ -194,7 +219,7 @@ type nodeRun struct {
 }
 
 func (r *nodeRun) succeeded() bool {
-	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor
+	return r.outcome == runSucceeded || r.outcome == runNotWaitedFor || r.outcome == runAtApproval
 }
 
 // a soft failing node holds nothing up, whatever its outcome
@@ -215,10 +240,10 @@ type scheduler struct {
 	failed map[string]string
 }
 
-func startAndWait(client *bitbucketClient, prepared []*preparedNode, variables map[string]string) error {
-	byName := make(map[string]*nodeRun, len(prepared))
-	for _, node := range prepared {
-		byName[node.name] = &nodeRun{preparedNode: node}
+func startAndWait(client *bitbucketClient, runs []*nodeRun, variables map[string]string) (*scheduler, error) {
+	byName := make(map[string]*nodeRun, len(runs))
+	for _, r := range runs {
+		byName[r.name] = r
 	}
 	s := &scheduler{
 		client:    client,
@@ -232,7 +257,7 @@ func startAndWait(client *bitbucketClient, prepared []*preparedNode, variables m
 		s.startReady()
 		waitedOn := slices.DeleteFunc(slices.Clone(s.runs), func(r *nodeRun) bool { return !r.isWaitedOn() })
 		if len(waitedOn) == 0 {
-			return s.summarise()
+			return s, s.summarise()
 		}
 		time.Sleep(pollEvery(len(waitedOn)))
 		for _, r := range waitedOn {
@@ -311,6 +336,11 @@ func (r *nodeRun) dependenciesDone(byName map[string]*nodeRun) (isReady bool, bl
 }
 
 func (r *nodeRun) start(client *bitbucketClient, variables map[string]string) {
+	if r.waiting != nil {
+		r.run = r.waiting
+		r.poll(client)
+		return
+	}
 	run, err := client.startRun(r.target.workspace, r.target.repo, r.target.commit, r.name, r.pipeline, variables)
 	if err != nil {
 		r.outcome = "not started, " + err.Error()
@@ -328,12 +358,19 @@ func (r *nodeRun) start(client *bitbucketClient, variables map[string]string) {
 
 func (r *nodeRun) poll(client *bitbucketClient) {
 	state, err := client.runState(r.target.workspace, r.target.repo, r.run.UUID)
+	isPaused := err == nil && state.State.Stage.Name == "PAUSED"
+	if isPaused && r.waiting != nil {
+		err = client.runPausedStep(r.target.workspace, r.target.repo, r.run.UUID)
+	}
 	if err != nil {
-		logging.Warn("Couldn't read node '%s's run, %v", r.name, err)
+		logging.Warn("Couldn't follow node '%s's run, %v", r.name, err)
 		if isRefused(err) {
 			r.stateFailures++
 			if r.stateFailures >= maxStateFailures {
 				r.outcome = "unknown, its state couldn't be read"
+				if isPaused {
+					r.outcome = "still waiting, Bitbucket wouldn't run its manual step"
+				}
 			}
 		}
 		return
@@ -343,7 +380,12 @@ func (r *nodeRun) poll(client *bitbucketClient) {
 	case state.State.Name == "COMPLETED":
 		r.outcome = cmp.Or(state.State.Result.Name, "completed with no result")
 		logging.Info("Node '%s' finished, %s, %s", r.name, r.outcome, r.link)
-	case state.State.Stage.Name == "PAUSED" && !r.isPauseLogged:
+	case isPaused && r.waiting != nil:
+		logging.Info("Node '%s' goes ahead, %s", r.name, r.link)
+	case isPaused && !r.node.WaitsForApproval():
+		r.outcome = runAtApproval
+		logging.Info("Node '%s' is %s, %s", r.name, r.outcome, r.link)
+	case isPaused && !r.isPauseLogged:
 		r.isPauseLogged = true
 		logging.Info("Node '%s' is waiting for someone to run its manual step, %s", r.name, r.link)
 	}

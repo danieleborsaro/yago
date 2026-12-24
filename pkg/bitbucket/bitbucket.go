@@ -80,7 +80,7 @@ type bitbucketRun struct {
 		// PENDING, IN_PROGRESS or COMPLETED
 		Name  string `json:"name"`
 		Stage struct {
-			// RUNNING, or PAUSED at a manual step
+			// RUNNING, PAUSED at a manual step, or HALTED behind another run in the same environment
 			Name string `json:"name"`
 		} `json:"stage"`
 		Result struct {
@@ -133,6 +133,25 @@ func (c *bitbucketClient) runState(workspace, repo, uuid string) (*bitbucketRun,
 		return nil, err
 	}
 	return &run, nil
+}
+
+// runs the manual step a run is waiting at, if it still is. Bitbucket refuses one that has started already, so asking
+// again after no answer can't run it twice
+func (c *bitbucketClient) runPausedStep(workspace, repo, uuid string) error {
+	// a step has a uuid and a state like its run does
+	var steps struct {
+		Values []bitbucketRun `json:"values"`
+	}
+	path := fmt.Sprintf("/repositories/%s/%s/pipelines/%s/steps", url.PathEscape(workspace), url.PathEscape(repo), url.PathEscape(uuid))
+	if err := c.do(http.MethodGet, path, nil, "", nil, &steps); err != nil {
+		return err
+	}
+	for _, step := range steps.Values {
+		if step.State.Stage.Name == "PAUSED" {
+			return c.do(http.MethodPost, path+"/"+url.PathEscape(step.UUID)+"/start", nil, "", nil, nil)
+		}
+	}
+	return nil
 }
 
 // only ever a GET. A request that got no answer may have gone through all the same, which is fine for a lookup but
@@ -231,6 +250,9 @@ func (c *bitbucketClient) do(method, path string, query url.Values, contentType 
 	}
 	if err != nil {
 		return fmt.Errorf("%s %s failed, %w: %w", method, path, errNoAnswer, err)
+	}
+	if out == nil {
+		return nil
 	}
 	if err := json.Unmarshal(answer, out); err != nil {
 		return fmt.Errorf("bitbucket's answer to %s %s isn't the JSON expected: %w", method, path, err)
